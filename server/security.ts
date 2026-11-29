@@ -222,6 +222,7 @@ export function redactSensitiveText(raw: string): string {
   for (const envName of [
     'GEMINI_API_KEY',
     'SESSION_SECRET',
+    'RATE_LIMIT_HMAC_SECRET',
     'SQL_PASSWORD',
     'SQL_ADMIN_PASSWORD',
     'S3_SECRET_ACCESS_KEY',

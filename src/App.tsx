@@ -12,6 +12,7 @@ import {
   SuppliersView,
 } from './components/SecondaryViews.tsx';
 import { NavSection, Sidebar } from './components/Sidebar.tsx';
+import { evaluateVerificationResponse } from './lib/authVerificationUi.ts';
 import { RotateCcw } from 'lucide-react';
 import {
   AuthStatePayload,
@@ -189,33 +190,57 @@ export default function App() {
         return;
       }
 
+      const verifyToken = urlTokens.verify;
+      const inviteToken = urlTokens.invite;
+
       // Auto-verify email link if signed-in user opens an ?verify=... link
-      if (urlTokens.verify) {
+      if (verifyToken) {
         try {
           const verifyRes = await fetch('/api/auth/verify-email', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
-            body: JSON.stringify({ token: urlTokens.verify }),
+            body: JSON.stringify({ token: verifyToken }),
           });
-          clearUrlParams();
-          if (verifyRes.ok) {
-            setVerificationNotice('Your email address has been verified.');
-            const verifiedMe = await apiJson<AuthStatePayload>('/api/auth/me');
-            csrfTokenRef.current = verifiedMe.csrfToken;
-            setAuthState(verifiedMe);
-            me.user = verifiedMe.user;
-          } else {
-            const errBody = await verifyRes.json().catch(() => null);
-            setActionError(errBody?.error || 'Email verification link is invalid or has expired.');
-          }
+          const verifyBody = (await verifyRes.json().catch(() => null)) as {
+            ok?: boolean;
+            user?: AuthUser;
+            error?: string;
+          } | null;
+
+          // Always refresh authoritative session state from the server
+          const refreshedMe = await apiJson<AuthStatePayload>('/api/auth/me');
+          csrfTokenRef.current = refreshedMe.csrfToken;
+          setAuthState(refreshedMe);
+          me.user = refreshedMe.user;
+          me.activeOrganization = refreshedMe.activeOrganization;
+          me.organizations = refreshedMe.organizations;
+
+          const outcome = evaluateVerificationResponse({
+            signedInUser: refreshedMe.user,
+            verifyOk: verifyRes.ok,
+            verifiedUser: verifyBody?.user ?? null,
+            errorMessage: verifyBody?.error ?? null,
+          });
+          setVerificationNotice(outcome.verificationNotice);
+          setActionError(outcome.actionError);
         } catch {
-          setActionError('Unable to verify email link.');
+          const outcome = evaluateVerificationResponse({
+            signedInUser: me.user,
+            verifyOk: false,
+            networkError: true,
+          });
+          setVerificationNotice(outcome.verificationNotice);
+          setActionError(outcome.actionError);
+        } finally {
+          if (!inviteToken) {
+            clearUrlParams();
+          }
         }
       }
 
       // Auto-accept invite link if signed-in user opens an ?invite=... link
-      if (urlTokens.invite && me.csrfToken) {
+      if (inviteToken && me.csrfToken) {
         try {
           await fetch('/api/invitations/accept', {
             method: 'POST',
@@ -224,14 +249,15 @@ export default function App() {
               'X-CSRF-Token': me.csrfToken,
             },
             credentials: 'include',
-            body: JSON.stringify({ token: urlTokens.invite }),
+            body: JSON.stringify({ token: inviteToken }),
           });
-          clearUrlParams();
           const updatedMe = await apiJson<AuthStatePayload>('/api/auth/me');
           csrfTokenRef.current = updatedMe.csrfToken;
           setAuthState(updatedMe);
         } catch {
           // Non-fatal: user can also manage orgs directly
+        } finally {
+          clearUrlParams();
         }
       }
 
@@ -702,6 +728,13 @@ export default function App() {
               onWithdrawAward={handleWithdrawAward}
               demoMode={demoMode}
               demoSessionId={demoSessionId}
+              emailVerified={demoMode ? true : authState.user.emailVerified}
+              onResendVerification={
+                !demoMode && !authState.user.emailVerified
+                  ? handleResendVerificationBanner
+                  : undefined
+              }
+              resendingVerification={resendingVerification}
             />
           )}
 

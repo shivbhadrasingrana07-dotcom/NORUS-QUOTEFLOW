@@ -447,11 +447,13 @@ describe('Task 006/007: Temporary No-Login Demo Workspace & Security Isolation',
     const prevNodeEnv = process.env.NODE_ENV;
     const prevDemoMode = process.env.DEMO_MODE;
     const prevSessionSecret = process.env.SESSION_SECRET;
+    const prevRateLimitHmacSecret = process.env.RATE_LIMIT_HMAC_SECRET;
     const prevAppUrl = process.env.APP_URL;
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'norus-prod-check-'));
     try {
       process.env.NODE_ENV = 'production';
       process.env.SESSION_SECRET = '0123456789abcdef0123456789abcdef-prod-test';
+      process.env.RATE_LIMIT_HMAC_SECRET = 'fedcba9876543210fedcba9876543210-hmac-test';
       process.env.APP_URL = 'https://quoteflow.example.com';
       process.env.DEMO_MODE = 'true';
 
@@ -480,6 +482,8 @@ describe('Task 006/007: Temporary No-Login Demo Workspace & Security Isolation',
       else process.env.DEMO_MODE = prevDemoMode;
       if (prevSessionSecret === undefined) delete process.env.SESSION_SECRET;
       else process.env.SESSION_SECRET = prevSessionSecret;
+      if (prevRateLimitHmacSecret === undefined) delete process.env.RATE_LIMIT_HMAC_SECRET;
+      else process.env.RATE_LIMIT_HMAC_SECRET = prevRateLimitHmacSecret;
       if (prevAppUrl === undefined) delete process.env.APP_URL;
       else process.env.APP_URL = prevAppUrl;
       fs.rmSync(tmpDir, { recursive: true, force: true });

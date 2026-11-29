@@ -17,6 +17,7 @@ import {
 import { createEmailProvider, type EmailProvider } from './server/emailService.ts';
 import { validateUploadedFile } from './server/fileSecurity.ts';
 import {
+  resolveFirebaseCheckRevoked,
   verifyFirebaseIdToken,
   type FirebaseTokenVerifier,
   type VerifiedFirebaseUser,
@@ -55,9 +56,11 @@ import {
   createRateLimitMiddleware,
   getClientIp,
   hashEmailRateLimitIdentity,
+  hashScopedEmailRateLimitIdentity,
   MemoryRateLimitStore,
   normalizeEmailForRateLimit,
   PostgresRateLimitStore,
+  resolveRateLimitHmacSecret,
   type RateLimitStore,
 } from './server/rateLimiter.ts';
 import { hasPermission, type Permission } from './server/rbac.ts';
@@ -109,6 +112,7 @@ export interface AppOptions {
   demoMode?: boolean;
   store?: PgDataStore;
   appUrl?: string;
+  rateLimitHmacSecret?: string;
 }
 
 export const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
@@ -357,11 +361,13 @@ export async function createApp(options: AppOptions = {}) {
   if (process.env.NODE_ENV === 'production') {
     // Fail closed before initializing providers or mounting routes if required production configuration is missing/placeholder
     getSigningSecret();
+    resolveFirebaseCheckRevoked();
     validatedProdAppUrl = resolveProductionAppUrl({ appUrlOverride: options.appUrl });
     if (!options.db) {
       validateProductionSqlConfig();
     }
   }
+  const rateLimitHmacSecret = resolveRateLimitHmacSecret(process.env, options.rateLimitHmacSecret);
 
   const storageProvider = options.storageProvider ?? createObjectStorageProvider();
   const emailProvider = options.emailProvider ?? createEmailProvider();
@@ -442,9 +448,11 @@ export async function createApp(options: AppOptions = {}) {
   const resolveAccountCap = (policyDefault: number): number =>
     hasCustomAuthLimit ? Math.min(policyDefault, authRateLimitMax) : policyDefault;
 
-  const normalizedEmailIdentity = (req: Request): string | null => {
+  const scopedEmailIdentity = (req: Request): string | null => {
     const email = normalizeEmailForRateLimit((req.body as { email?: unknown } | undefined)?.email);
-    return email ? hashEmailRateLimitIdentity(email) : null;
+    return email
+      ? hashScopedEmailRateLimitIdentity(email, getClientIp(req), rateLimitHmacSecret)
+      : null;
   };
 
   const loginRateLimiter = createMultiKeyRateLimitMiddleware({
@@ -457,10 +465,10 @@ export async function createApp(options: AppOptions = {}) {
         keyFn: (req) => getClientIp(req),
       },
       {
-        namespace: 'auth:email:login',
+        namespace: 'auth:ip-email:login',
         limit: resolveAccountCap(AUTH_RATE_LIMIT_POLICIES.login.emailMax),
         windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
-        keyFn: normalizedEmailIdentity,
+        keyFn: scopedEmailIdentity,
       },
     ],
   });
@@ -475,10 +483,10 @@ export async function createApp(options: AppOptions = {}) {
         keyFn: (req) => getClientIp(req),
       },
       {
-        namespace: 'auth:email:register',
+        namespace: 'auth:ip-email:register',
         limit: resolveAccountCap(AUTH_RATE_LIMIT_POLICIES.register.emailMax),
         windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
-        keyFn: normalizedEmailIdentity,
+        keyFn: scopedEmailIdentity,
       },
     ],
   });
@@ -493,10 +501,10 @@ export async function createApp(options: AppOptions = {}) {
         keyFn: (req) => getClientIp(req),
       },
       {
-        namespace: 'auth:email:forgot-password',
+        namespace: 'auth:ip-email:forgot-password',
         limit: resolveAccountCap(AUTH_RATE_LIMIT_POLICIES.forgotPassword.emailMax),
         windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
-        keyFn: normalizedEmailIdentity,
+        keyFn: scopedEmailIdentity,
       },
     ],
   });
@@ -525,7 +533,9 @@ export async function createApp(options: AppOptions = {}) {
         keyFn: (req) => {
           if (!req.auth) return null;
           const email = normalizeEmailForRateLimit(req.auth.user.email);
-          return email ? hashEmailRateLimitIdentity(email) : req.auth.user.id;
+          return email
+            ? hashEmailRateLimitIdentity(email, rateLimitHmacSecret)
+            : req.auth.user.id;
         },
       },
     ],

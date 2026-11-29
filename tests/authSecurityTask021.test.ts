@@ -9,6 +9,7 @@ import type { ObjectStorageProvider } from '../server/objectStorage.ts';
 import { type PgDataStore, type SessionAuthContext } from '../server/pgStore.ts';
 import {
   hashEmailRateLimitIdentity,
+  hashScopedEmailRateLimitIdentity,
   MemoryRateLimitStore,
   normalizeEmailForRateLimit,
   PostgresRateLimitStore,
@@ -463,7 +464,7 @@ test('Task 021 HTTP route unit: per-normalized-email & per-IP rate limiting acro
   const srv = await harness.start();
 
   try {
-    // 1. Distributed brute force on /api/auth/login across distinct IPs using case/whitespace variants of same email
+    // 1. Same-subnet (/24) abuse on /api/auth/login using case/whitespace variants is throttled without locking out unrelated networks
     const targetEmailVariants = [
       'victim@example.com',
       '  VICTIM@Example.com ',
@@ -487,7 +488,7 @@ test('Task 021 HTTP route unit: per-normalized-email & per-IP rate limiting acro
       assert.equal(res.headers.get('x-ratelimit-remaining') !== null, true);
     }
 
-    // 11th login attempt from yet another IP is blocked (429) with Retry-After
+    // 11th login attempt from the same /24 subnet is blocked (429) with Retry-After
     const emailThrottled = await fetch(`${srv.baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: {
@@ -502,7 +503,21 @@ test('Task 021 HTTP route unit: per-normalized-email & per-IP rate limiting acro
     assert.equal(emailThrottled.status, 429);
     assert.ok(Number(emailThrottled.headers.get('retry-after')) >= 1);
 
-    // Unrelated user from that same IP is NOT affected by victim's per-email limit
+    // Legitimate victim logging in from an unrelated IP prefix (203.0.113.42) is NOT globally locked out
+    const victimUnrelatedNetwork = await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': '203.0.113.42',
+      },
+      body: JSON.stringify({
+        email: 'victim@example.com',
+        password: 'WrongPassword1',
+      }),
+    });
+    assert.equal(victimUnrelatedNetwork.status, 401);
+
+    // Unrelated user from that same IP is NOT affected by victim's composite bucket
     const unrelatedLogin = await fetch(`${srv.baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: {
@@ -837,10 +852,11 @@ test(
       });
       assert.equal(gUnverBlockedInv.status, 403);
 
-      // 3. PostgresRateLimitStore enforces per-email limit across instances & stores SHA-256 hash (no raw PII email)
+      // 3. PostgresRateLimitStore enforces composite IP-prefix + HMAC email limits & never stores raw email PII
       const rateTargetEmail = `RateTarget-${tag}@Example.com`;
-      const emailBucketHash = hashEmailRateLimitIdentity(rateTargetEmail.trim().toLowerCase());
-      const expectedEmailBucketKey = `auth:email:login:${emailBucketHash}`;
+      const normalizedRateEmail = rateTargetEmail.trim().toLowerCase();
+      const emailBucketHash = hashScopedEmailRateLimitIdentity(normalizedRateEmail, '198.51.201.10');
+      const expectedEmailBucketKey = `auth:ip-email:login:${emailBucketHash}`;
       createdRateBucketKeys.push(expectedEmailBucketKey);
 
       for (let i = 0; i < AUTH_RATE_LIMIT_POLICIES.login.emailMax; i += 1) {
@@ -859,7 +875,7 @@ test(
       const blockedPg = await fetch(`${srv.baseUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': finalIp },
-        body: JSON.stringify({ email: `  ${rateTargetEmail.toLowerCase()} `, password: 'WrongPassword1!' }),
+        body: JSON.stringify({ email: `  ${normalizedRateEmail} `, password: 'WrongPassword1!' }),
       });
       assert.equal(blockedPg.status, 429);
 
@@ -869,7 +885,7 @@ test(
         .where(like(rateLimitBuckets.bucketKey, `%${emailBucketHash}%`));
       assert.equal(allMatching.length, 1);
       assert.equal(allMatching[0].bucketKey, expectedEmailBucketKey);
-      assert.equal(allMatching[0].bucketKey.includes(rateTargetEmail.toLowerCase()), false);
+      assert.equal(allMatching[0].bucketKey.includes(normalizedRateEmail), false);
     } finally {
       await srv.close();
     }

@@ -1,5 +1,24 @@
 # Changelog
 
+## Task 023 — Atomic Auth Token Consumption, Rate-Limit Abuse Mitigation & Firebase Revocation Hardening
+
+### Fixed & Hardened
+- **Atomic Email Verification & Password Reset Token Consumption (`server/pgStore.ts`):**
+  - Rewrote `verifyEmailByToken()` to consume verification tokens in a single atomic conditional `UPDATE users SET email_verified = true, email_verification_token_hash = NULL, email_verification_expires_at = NULL WHERE email_verification_token_hash = $1 AND email_verification_expires_at IS NOT NULL AND email_verification_expires_at > NOW() RETURNING *`, eliminating concurrent `Promise.all` replay races and protecting newly issued verification tokens.
+  - Rewrote `resetPasswordByToken()` inside `db.transaction` to consume reset tokens in a single atomic conditional `UPDATE users ... WHERE password_reset_token_hash = $1 AND password_reset_expires_at IS NOT NULL AND password_reset_expires_at > NOW() RETURNING id` before revoking all active `sessions` (`revoked_at = NOW()`) within the same transaction; expired/replayed/invalid tokens fail cleanly with `StoreError(400)` without touching password hashes or active sessions.
+- **Cross-IP Victim Lockout Mitigation & Keyed HMAC Rate-Limit Identities (`server/rateLimiter.ts`, `server.ts`, `server/security.ts`, `.env.example`):**
+  - Added `normalizeClientIpPrefix()` (`ipv4:a.b.c.0/24` with `::ffff:` mapped IPv4 unwrapping and `ipv6:hhhh:hhhh:hhhh:hhhh::/64` network prefixes) and `hashScopedEmailRateLimitIdentity()` so unauthenticated `login`, `register`, and `forgot-password` limiters key `auth:ip-email:*` per client subnet + normalized email, preventing attackers from locking out legitimate users on unrelated IPs while preserving sequential IP-first short-circuit caps and non-enumeration parity.
+  - Replaced unsalted SHA-256 email hashing with keyed HMAC-SHA256 using dedicated `RATE_LIMIT_HMAC_SECRET` (`resolveRateLimitHmacSecret()` fails closed in `NODE_ENV=production` if missing, placeholder/masked, `< 32` chars, or equal to `SESSION_SECRET`; uses an ephemeral per-process CSPRNG fallback in non-production), added `RATE_LIMIT_HMAC_SECRET` to `redactSensitiveText()`, and documented key configuration and 15-minute bucket rotation behavior.
+- **Fail-Closed Production Firebase Token Revocation (`server/firebase-admin.ts`, `server.ts`, `.env.example`):**
+  - Added `resolveFirebaseCheckRevoked()` and wired boot validation in `createApp()`: in `NODE_ENV=production`, `FIREBASE_CHECK_REVOKED` defaults to `true` and fails closed if explicitly disabled (`'false'`/`'0'`/`'no'`) or invalid, with zero silent fallback to unchecked mode during `verifyFirebaseIdToken()`; non-production dev/test retains `false` default unless `'true'` is set.
+- **Frontend Verification & Extraction Gating UX (`src/lib/authVerificationUi.ts`, `src/App.tsx`, `src/components/RfqWorkspace.tsx`):**
+  - Fixed `?verify=` link handling in `src/App.tsx` via `evaluateVerificationResponse()` to always refresh authoritative `/api/auth/me` state, detect cross-account token mismatches without falsely displaying `"Your email address has been verified."` for the signed-in session, clean URL parameters safely inside `finally`, and display clear network-failure errors.
+  - Added `emailVerified` gating + inline verification notice (`Resend Verification Email` + disabled `Verify Email Required for Extraction` submit button) inside `RfqWorkspace` (`Upload Quotes` tab) when authenticated with an unverified account.
+- **Verification & Regression Coverage (`tests/authSecurityTask023.test.ts`, `tests/authSecurityTask021.test.ts`, `tests/opsAndMonitoring.test.ts`, `tests/demoWorkspace.test.ts`):**
+  - Added comprehensive Task 023 unit, concurrency, HTTP route, and skipped-unless-PG-configured integration tests (`npm run lint`: `0` errors; `npm test`: `74` passing, `0` failing, `17` skipped [`16` PG + `1` live Gemini]; `npm run build`: `1968` modules in `2.75s`).
+
+*(Covers incremental hardening following Tasks 019A–022: production config/placeholder normalization in Tasks 019A/019A.1/019A.2, CI verification in Task 020, `requireVerifiedEmail` & endpoint auth rate limiting in Task 021, and Task 022 security audit.)*
+
 ## Task 017 — Production-Safe Monthly Usage Quotas & AI Token Usage Tracking
 
 ### Implemented & Verified

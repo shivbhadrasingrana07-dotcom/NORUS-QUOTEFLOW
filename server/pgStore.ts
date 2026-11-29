@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import type { DrizzleDb } from '../src/db/index.ts';
 import {
   aiExtractionReservations,
@@ -905,30 +905,27 @@ export class PgDataStore {
     try {
       if (!rawToken) throw new StoreError(400, 'Verification token is required.');
       const hash = sha256Hex(rawToken);
-      const [userRow] = await this.db
-        .select()
-        .from(users)
-        .where(eq(users.emailVerificationTokenHash, hash))
-        .limit(1);
-
-      if (
-        !userRow ||
-        !userRow.emailVerificationExpiresAt ||
-        userRow.emailVerificationExpiresAt.getTime() <= Date.now()
-      ) {
-        throw new StoreError(400, 'Verification link is invalid or has expired.');
-      }
-
+      const now = new Date();
       const [updated] = await this.db
         .update(users)
         .set({
           emailVerified: true,
           emailVerificationTokenHash: null,
           emailVerificationExpiresAt: null,
-          updatedAt: new Date(),
+          updatedAt: now,
         })
-        .where(eq(users.id, userRow.id))
+        .where(
+          and(
+            eq(users.emailVerificationTokenHash, hash),
+            isNotNull(users.emailVerificationExpiresAt),
+            gt(users.emailVerificationExpiresAt, now)
+          )
+        )
         .returning();
+
+      if (!updated) {
+        throw new StoreError(400, 'Verification link is invalid or has expired.');
+      }
 
       return mapUserRow(updated);
     } catch (err) {
@@ -997,37 +994,35 @@ export class PgDataStore {
 
       const hash = sha256Hex(rawToken);
       const newHash = await hashPassword(newPassword);
+      const now = new Date();
 
       await this.db.transaction(async (tx) => {
-        const [userRow] = await tx
-          .select()
-          .from(users)
-          .where(eq(users.passwordResetTokenHash, hash))
-          .limit(1);
-
-        if (
-          !userRow ||
-          !userRow.passwordResetExpiresAt ||
-          userRow.passwordResetExpiresAt.getTime() <= Date.now()
-        ) {
-          throw new StoreError(400, 'Password reset token is invalid or has expired.');
-        }
-
-        await tx
+        const [updatedUser] = await tx
           .update(users)
           .set({
             passwordHash: newHash,
             passwordResetTokenHash: null,
             passwordResetExpiresAt: null,
-            updatedAt: new Date(),
+            updatedAt: now,
           })
-          .where(eq(users.id, userRow.id));
+          .where(
+            and(
+              eq(users.passwordResetTokenHash, hash),
+              isNotNull(users.passwordResetExpiresAt),
+              gt(users.passwordResetExpiresAt, now)
+            )
+          )
+          .returning({ id: users.id });
+
+        if (!updatedUser) {
+          throw new StoreError(400, 'Password reset token is invalid or has expired.');
+        }
 
         // Revoke all existing sessions on password reset
         await tx
           .update(sessions)
-          .set({ revokedAt: new Date() })
-          .where(and(eq(sessions.userId, userRow.id), isNull(sessions.revokedAt)));
+          .set({ revokedAt: now })
+          .where(and(eq(sessions.userId, updatedUser.id), isNull(sessions.revokedAt)));
       });
     } catch (err) {
       handleDbError(err, 'resetPasswordByToken');

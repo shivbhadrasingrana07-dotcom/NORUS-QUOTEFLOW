@@ -20,7 +20,7 @@ import {
   issueFirstOwnerClaimToken,
 } from '../server/ownerBootstrap.ts';
 import { PgDataStore, StoreError } from '../server/pgStore.ts';
-import { adminAuth, verifyFirebaseIdToken } from '../server/firebase-admin.ts';
+import { adminAuth, resolveFirebaseCheckRevoked, verifyFirebaseIdToken } from '../server/firebase-admin.ts';
 import { generateSecureToken, sha256Hex } from '../server/security.ts';
 import {
   isSqlEnvConfigured,
@@ -283,6 +283,7 @@ test('Task 019A: production startup rejects missing/placeholder APP_URL, local/m
     'NODE_ENV',
     'DEMO_MODE',
     'SESSION_SECRET',
+    'RATE_LIMIT_HMAC_SECRET',
     'APP_URL',
     'STORAGE_PROVIDER',
     'S3_ENDPOINT',
@@ -299,6 +300,7 @@ test('Task 019A: production startup rejects missing/placeholder APP_URL, local/m
     process.env.NODE_ENV = 'production';
     delete process.env.DEMO_MODE;
     process.env.SESSION_SECRET = '0123456789abcdef0123456789abcdef-prod-test';
+    process.env.RATE_LIMIT_HMAC_SECRET = 'fedcba9876543210fedcba9876543210-hmac-test';
 
     // Missing APP_URL
     delete process.env.APP_URL;
@@ -499,6 +501,7 @@ test('Task 019A.2: SQL_PASSWORD rejects missing, empty, masked, and placeholder 
     'NODE_ENV',
     'DEMO_MODE',
     'SESSION_SECRET',
+    'RATE_LIMIT_HMAC_SECRET',
     'APP_URL',
     'STORAGE_PROVIDER',
     'S3_ENDPOINT',
@@ -519,6 +522,7 @@ test('Task 019A.2: SQL_PASSWORD rejects missing, empty, masked, and placeholder 
     process.env.NODE_ENV = 'production';
     delete process.env.DEMO_MODE;
     process.env.SESSION_SECRET = '0123456789abcdef0123456789abcdef-prod-test';
+    process.env.RATE_LIMIT_HMAC_SECRET = 'fedcba9876543210fedcba9876543210-hmac-test';
     process.env.APP_URL = 'https://app.norus.in';
     process.env.STORAGE_PROVIDER = 's3';
     process.env.S3_ENDPOINT = 'https://r2.example.com';
@@ -1161,9 +1165,11 @@ test(
   }
 });
 
-test('Task 005 regression: verifyFirebaseIdToken defaults checkRevoked=false, enforces aud/iss, and avoids host-project Identity Toolkit lookup errors', async () => {
+test('Task 005 / Task 023 regression: verifyFirebaseIdToken defaults checkRevoked=false in dev/test, defaults checkRevoked=true and fails closed on disable in production, and enforces aud/iss', async () => {
   const prevCheckRevoked = process.env.FIREBASE_CHECK_REVOKED;
+  const prevNodeEnv = process.env.NODE_ENV;
   delete process.env.FIREBASE_CHECK_REVOKED;
+  process.env.NODE_ENV = 'test';
 
   const originalVerify = adminAuth.verifyIdToken.bind(adminAuth);
   const mutableAdminAuth = adminAuth as unknown as {
@@ -1171,7 +1177,7 @@ test('Task 005 regression: verifyFirebaseIdToken defaults checkRevoked=false, en
   };
 
   try {
-    // 1. Live default path with malformed JWT fails strictly on local JWT decoding (not Identity Toolkit 344782474303)
+    // 1. Live non-prod default path with malformed JWT fails strictly on local JWT decoding (not Identity Toolkit 344782474303)
     await assert.rejects(
       () => verifyFirebaseIdToken('not.a.valid-jwt'),
       (err: unknown) => {
@@ -1201,7 +1207,28 @@ test('Task 005 regression: verifyFirebaseIdToken defaults checkRevoked=false, en
       }
     }
 
-    // 2. Verify checkRevoked defaults to false, opts in when FIREBASE_CHECK_REVOKED=true, and validates aud/iss
+    // 2. Configuration resolver matrix for dev/test vs production
+    assert.equal(resolveFirebaseCheckRevoked({ NODE_ENV: 'development' }), false);
+    assert.equal(resolveFirebaseCheckRevoked({ NODE_ENV: 'test', FIREBASE_CHECK_REVOKED: '••••' }), false);
+    assert.equal(resolveFirebaseCheckRevoked({ NODE_ENV: 'test', FIREBASE_CHECK_REVOKED: 'true' }), true);
+    assert.throws(
+      () => resolveFirebaseCheckRevoked({ NODE_ENV: 'test', FIREBASE_CHECK_REVOKED: 'maybe' }),
+      /Invalid FIREBASE_CHECK_REVOKED/i
+    );
+
+    assert.equal(resolveFirebaseCheckRevoked({ NODE_ENV: 'production' }), true);
+    assert.equal(resolveFirebaseCheckRevoked({ NODE_ENV: 'production', FIREBASE_CHECK_REVOKED: '••••' }), true);
+    assert.equal(resolveFirebaseCheckRevoked({ NODE_ENV: 'production', FIREBASE_CHECK_REVOKED: 'true' }), true);
+    assert.throws(
+      () => resolveFirebaseCheckRevoked({ NODE_ENV: 'production', FIREBASE_CHECK_REVOKED: 'false' }),
+      /cannot be disabled in production/i
+    );
+    assert.throws(
+      () => resolveFirebaseCheckRevoked({ NODE_ENV: 'production', FIREBASE_CHECK_REVOKED: 'invalid' }),
+      /Invalid FIREBASE_CHECK_REVOKED/i
+    );
+
+    // 3. Verify checkRevoked runtime behavior across non-prod and prod + aud/iss checks
     const seenCheckRevoked: Array<boolean | undefined> = [];
     mutableAdminAuth.verifyIdToken = (async (_token: string, checkRevoked?: boolean) => {
       seenCheckRevoked.push(checkRevoked);
@@ -1223,6 +1250,21 @@ test('Task 005 regression: verifyFirebaseIdToken defaults checkRevoked=false, en
     assert.equal(seenCheckRevoked[1], true);
 
     delete process.env.FIREBASE_CHECK_REVOKED;
+    process.env.NODE_ENV = 'production';
+    await verifyFirebaseIdToken('fake.header.sig');
+    assert.equal(seenCheckRevoked[2], true);
+
+    // Production never silently falls back to unchecked verification if checkRevoked lookup fails
+    let prodCalls = 0;
+    mutableAdminAuth.verifyIdToken = (async (_token: string, checkRevoked?: boolean) => {
+      prodCalls += 1;
+      assert.equal(checkRevoked, true);
+      throw new Error('Firebase ID token has been revoked.');
+    }) as typeof adminAuth.verifyIdToken;
+    await assert.rejects(() => verifyFirebaseIdToken('fake.header.sig'), /revoked/i);
+    assert.equal(prodCalls, 1);
+
+    process.env.NODE_ENV = 'test';
 
     mutableAdminAuth.verifyIdToken = (async () =>
       ({
@@ -1253,6 +1295,11 @@ test('Task 005 regression: verifyFirebaseIdToken defaults checkRevoked=false, en
       delete process.env.FIREBASE_CHECK_REVOKED;
     } else {
       process.env.FIREBASE_CHECK_REVOKED = prevCheckRevoked;
+    }
+    if (prevNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = prevNodeEnv;
     }
   }
 });

@@ -74,6 +74,9 @@ interface RfqWorkspaceProps {
   onWithdrawAward: (awardId: string) => Promise<void>;
   demoMode?: boolean;
   demoSessionId?: string | null;
+  emailVerified?: boolean;
+  onResendVerification?: () => Promise<void> | void;
+  resendingVerification?: boolean;
 }
 
 export function RfqWorkspace({
@@ -99,6 +102,9 @@ export function RfqWorkspace({
   onWithdrawAward,
   demoMode = false,
   demoSessionId = null,
+  emailVerified = true,
+  onResendVerification,
+  resendingVerification = false,
 }: RfqWorkspaceProps) {
   const [basis, setBasis] = useState<CostBasis>('landed');
   const [copiedInvite, setCopiedInvite] = useState(false);
@@ -196,9 +202,17 @@ export function RfqWorkspace({
     setTimeout(() => setCopiedInvite(false), 2000);
   };
 
+  const extractionBlockedByUnverifiedEmail = !demoMode && !emailVerified;
+
   const handleExtractSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setUploadError(null);
+    if (extractionBlockedByUnverifiedEmail) {
+      setUploadError(
+        'Email verification is required before extracting supplier quotations with AI. Please verify your email address first.'
+      );
+      return;
+    }
     if (!uploadSupplierId) {
       setUploadError('Select the supplier who sent this quotation.');
       return;
@@ -577,6 +591,25 @@ export function RfqWorkspace({
               </p>
             </div>
 
+            {extractionBlockedByUnverifiedEmail && (
+              <div className="p-3 bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-xs rounded-md space-y-2">
+                <div>
+                  <span className="font-semibold">Email verification required:</span> Verify your
+                  email address before running AI quotation extraction.
+                </div>
+                {onResendVerification && (
+                  <button
+                    type="button"
+                    onClick={() => void onResendVerification()}
+                    disabled={resendingVerification}
+                    className="px-2.5 py-1 bg-white border border-[#F59E0B] text-[#92400E] font-medium rounded hover:bg-amber-50 disabled:opacity-50"
+                  >
+                    {resendingVerification ? 'Sending...' : 'Resend Verification Email'}
+                  </button>
+                )}
+              </div>
+            )}
+
             {uploadError && (
               <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-md">
                 {uploadError}
@@ -667,10 +700,14 @@ export function RfqWorkspace({
 
             <button
               type="submit"
-              disabled={extracting}
-              className="w-full py-2.5 text-sm font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0A365C] disabled:opacity-50"
+              disabled={extracting || extractionBlockedByUnverifiedEmail}
+              className="w-full py-2.5 text-sm font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0A365C] disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {extracting ? 'Extracting & Normalizing...' : 'Extract & Normalize Quotation'}
+              {extractionBlockedByUnverifiedEmail
+                ? 'Verify Email Required for Extraction'
+                : extracting
+                  ? 'Extracting & Normalizing...'
+                  : 'Extract & Normalize Quotation'}
             </button>
           </form>
 
