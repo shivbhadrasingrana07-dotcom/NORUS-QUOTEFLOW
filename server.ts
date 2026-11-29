@@ -50,6 +50,7 @@ import {
   type ObjectStorageProvider,
   verifySignedDocumentToken,
 } from './server/objectStorage.ts';
+import { processStorageDeletionOutboxEntry } from './server/storageDeletionOutbox.ts';
 import { PgDataStore, type SessionAuthContext, StoreError } from './server/pgStore.ts';
 import {
   createMultiKeyRateLimitMiddleware,
@@ -1138,17 +1139,31 @@ export async function createApp(options: AppOptions = {}) {
         userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
       });
 
-      const verifyUrl = `${getAppBaseUrl(req)}/?verify=${encodeURIComponent(
-        result.rawVerificationToken
-      )}`;
-      await emailProvider.send({
-        to: result.user.email,
-        subject: 'Verify your NORUS QUOTEFLOW email',
-        text: `Welcome to NORUS QUOTEFLOW, ${result.user.fullName}.\n\nVerify your email address by opening this link (valid for 24 hours):\n${verifyUrl}\n`,
-      });
+      let verificationEmailSent = true;
+      try {
+        const verifyUrl = `${getAppBaseUrl(req)}/?verify=${encodeURIComponent(
+          result.rawVerificationToken
+        )}`;
+        await emailProvider.send({
+          to: result.user.email,
+          subject: 'Verify your NORUS QUOTEFLOW email',
+          text: `Welcome to NORUS QUOTEFLOW, ${result.user.fullName}.\n\nVerify your email address by opening this link (valid for 24 hours):\n${verifyUrl}\n`,
+        });
+      } catch (emailErr) {
+        verificationEmailSent = false;
+        logEvent('warn', 'register_verification_email_failed', {
+          requestId: req.requestId,
+          userId: result.user.id,
+          organizationId: result.activeOrganization?.id ?? null,
+          error: emailErr instanceof Error ? emailErr.message : String(emailErr),
+        });
+      }
 
       setAuthCookies(req, res, result.rawSessionToken, result.csrfToken);
-      res.status(201).json(buildAuthResponse(result));
+      res.status(201).json({
+        ...buildAuthResponse(result),
+        verificationEmailSent,
+      });
     } catch (err) {
       next(err);
     }
@@ -1261,11 +1276,18 @@ export async function createApp(options: AppOptions = {}) {
         const issued = await store.createPasswordResetToken(email);
         if (issued) {
           const resetUrl = `${getAppBaseUrl(req)}/?reset=${encodeURIComponent(issued.rawToken)}`;
-          await emailProvider.send({
-            to: issued.email,
-            subject: 'NORUS QUOTEFLOW Password Reset',
-            text: `Hello ${issued.fullName},\n\nReset your password using the link below (valid for 1 hour):\n${resetUrl}\n\nIf you did not request this, ignore this email.\n`,
-          });
+          try {
+            await emailProvider.send({
+              to: issued.email,
+              subject: 'NORUS QUOTEFLOW Password Reset',
+              text: `Hello ${issued.fullName},\n\nReset your password using the link below (valid for 1 hour):\n${resetUrl}\n\nIf you did not request this, ignore this email.\n`,
+            });
+          } catch (emailErr) {
+            logEvent('warn', 'forgot_password_email_failed', {
+              requestId: req.requestId,
+              error: emailErr instanceof Error ? emailErr.message : String(emailErr),
+            });
+          }
         }
       }
       res.json({
@@ -1945,15 +1967,38 @@ export async function createApp(options: AppOptions = {}) {
           actorRole: org.role,
         });
         if (result.deletedDocument) {
-          await storageProvider
-            .deleteObject(result.deletedDocument.storageKey)
-            .catch((delErr) => {
+          const outboxId = (result.deletedDocument as { outboxId?: string }).outboxId;
+          if (outboxId) {
+            await processStorageDeletionOutboxEntry({
+              db,
+              storageProvider,
+              entry: {
+                id: outboxId,
+                organizationId: org.id,
+                storedDocumentId: result.deletedDocument.id,
+                storageKey: result.deletedDocument.storageKey,
+                attemptCount: 0,
+                status: 'pending',
+              },
+            }).catch((outboxErr) => {
               logEvent('warn', 'storage_post_delete_failed', {
                 requestId: req.requestId,
-                storageKey: result.deletedDocument!.storageKey,
-                error: delErr instanceof Error ? delErr.message : String(delErr),
+                outboxId,
+                organizationId: org.id,
+                error: outboxErr instanceof Error ? outboxErr.message : String(outboxErr),
               });
             });
+          } else {
+            await storageProvider
+              .deleteObject(result.deletedDocument.storageKey)
+              .catch((delErr) => {
+                logEvent('warn', 'storage_post_delete_failed', {
+                  requestId: req.requestId,
+                  organizationId: org.id,
+                  error: delErr instanceof Error ? delErr.message : String(delErr),
+                });
+              });
+          }
         }
         res.json({ ok: true });
       } catch (err) {

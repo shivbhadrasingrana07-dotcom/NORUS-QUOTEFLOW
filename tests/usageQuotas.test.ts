@@ -586,6 +586,9 @@ test('P1-2 unit: maintenance expiry cleanup guards status="reserved" and cannot 
         where() {
           return chain;
         },
+        orderBy() {
+          return chain;
+        },
         limit() {
           if (tbl === aiExtractionReservations) {
             return Promise.resolve(

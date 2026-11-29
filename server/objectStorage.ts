@@ -49,6 +49,17 @@ export function buildDocumentStorageKey(organizationId: string, documentId: stri
   return sanitizeStorageKey(`orgs/${safeOrg}/docs/${safeDoc}/${safeFile}`);
 }
 
+export function isOrgScopedDocumentStorageKey(organizationId: string, storageKey: string): boolean {
+  const safeOrg = String(organizationId || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (!safeOrg) return false;
+  try {
+    const normalized = sanitizeStorageKey(storageKey);
+    return normalized.startsWith(`orgs/${safeOrg}/`);
+  } catch {
+    return false;
+  }
+}
+
 export function signLocalDocumentUrl(params: {
   documentId: string;
   organizationId: string;

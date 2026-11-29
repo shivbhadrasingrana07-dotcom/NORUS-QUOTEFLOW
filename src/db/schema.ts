@@ -498,6 +498,31 @@ export const aiTokenUsageLogs = pgTable(
   (table) => [index('ai_token_usage_org_created_idx').on(table.organizationId, table.createdAt)]
 );
 
+export const storageDeletionOutbox = pgTable(
+  'storage_deletion_outbox',
+  {
+    id: text('id').primaryKey(),
+    organizationId: text('organization_id')
+      .notNull()
+      .references(() => organizations.id, { onDelete: 'cascade' }),
+    storedDocumentId: text('stored_document_id').notNull(),
+    storageProvider: text('storage_provider').notNull(), // s3 | local
+    storageKey: text('storage_key').notNull(),
+    status: text('status').notNull().default('pending'), // pending | completed | failed_permanent
+    attemptCount: integer('attempt_count').notNull().default(0),
+    lastError: text('last_error'),
+    nextRetryAt: timestamp('next_retry_at', { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('storage_del_outbox_status_retry_idx').on(table.status, table.nextRetryAt),
+    index('storage_del_outbox_org_status_idx').on(table.organizationId, table.status),
+    uniqueIndex('storage_del_outbox_doc_uidx').on(table.organizationId, table.storedDocumentId),
+  ]
+);
+
 // Drizzle Relations
 export const usersRelations = relations(users, ({ many }) => ({
   memberships: many(organizationMemberships),

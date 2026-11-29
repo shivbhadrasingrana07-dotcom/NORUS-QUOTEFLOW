@@ -12,6 +12,7 @@ import {
   SuppliersView,
 } from './components/SecondaryViews.tsx';
 import { NavSection, Sidebar } from './components/Sidebar.tsx';
+import { evaluateInvitationAcceptResponse } from './lib/authInvitationUi.ts';
 import { evaluateVerificationResponse } from './lib/authVerificationUi.ts';
 import { RotateCcw } from 'lucide-react';
 import {
@@ -242,7 +243,7 @@ export default function App() {
       // Auto-accept invite link if signed-in user opens an ?invite=... link
       if (inviteToken && me.csrfToken) {
         try {
-          await fetch('/api/invitations/accept', {
+          const inviteRes = await fetch('/api/invitations/accept', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -251,11 +252,29 @@ export default function App() {
             credentials: 'include',
             body: JSON.stringify({ token: inviteToken }),
           });
-          const updatedMe = await apiJson<AuthStatePayload>('/api/auth/me');
-          csrfTokenRef.current = updatedMe.csrfToken;
-          setAuthState(updatedMe);
+          const inviteBody = (await inviteRes.json().catch(() => null)) as {
+            error?: string;
+          } | null;
+          const inviteOutcome = evaluateInvitationAcceptResponse({
+            ok: inviteRes.ok,
+            status: inviteRes.status,
+            errorMessage: inviteBody?.error ?? null,
+          });
+          if (!inviteOutcome.accepted && inviteOutcome.errorMessage) {
+            setActionError(inviteOutcome.errorMessage);
+          } else {
+            const updatedMe = await apiJson<AuthStatePayload>('/api/auth/me');
+            csrfTokenRef.current = updatedMe.csrfToken;
+            setAuthState(updatedMe);
+            me.activeOrganization = updatedMe.activeOrganization;
+            me.organizations = updatedMe.organizations;
+          }
         } catch {
-          // Non-fatal: user can also manage orgs directly
+          const inviteOutcome = evaluateInvitationAcceptResponse({
+            ok: false,
+            networkError: true,
+          });
+          setActionError(inviteOutcome.errorMessage);
         } finally {
           clearUrlParams();
         }
@@ -284,6 +303,11 @@ export default function App() {
     setAuthState(payload);
     setActiveSection('dashboard');
     setActiveRfqId(null);
+    if (!demoMode && payload.verificationEmailSent === false) {
+      setActionError(
+        'Account created, but we could not send the verification email right now. Use "Resend Verification Email" above once delivery is available.'
+      );
+    }
     await refreshAll();
   };
 

@@ -643,6 +643,9 @@ describe('Task 007 Stabilization Unit Suite', () => {
         where() {
           return chain;
         },
+        orderBy() {
+          return chain;
+        },
         limit() {
           if (currentTable === storedDocuments) {
             return Promise.resolve([

@@ -8,12 +8,14 @@ import {
   quotations,
   rateLimitBuckets,
   sessions,
+  storageDeletionOutbox,
   storedDocuments,
   users,
 } from '../src/db/schema.ts';
 import { logEvent } from './monitoring.ts';
 import type { ObjectStorageProvider } from './objectStorage.ts';
-import { normalizeOptionalEnvValue, redactSensitiveText } from './security.ts';
+import { redactSensitiveText, normalizeOptionalEnvValue } from './security.ts';
+import { processDueStorageDeletionOutboxBatch } from './storageDeletionOutbox.ts';
 
 export interface MaintenanceSummary {
   startedAt: string;
@@ -27,6 +29,9 @@ export interface MaintenanceSummary {
   clearedExpiredResetTokens: number;
   deletedExpiredRateBuckets: number;
   cleanedOrphanedDocuments: number;
+  processedDeletionOutbox?: number;
+  permanentDeletionFailures?: number;
+  prunedCompletedDeletionOutbox?: number;
   cleanedTempStorageFiles: number;
   releasedExpiredReservations?: number;
   errors: string[];
@@ -93,6 +98,9 @@ export async function runScheduledMaintenance(params: {
   let clearedExpiredResetTokens = 0;
   let deletedExpiredRateBuckets = 0;
   let cleanedOrphanedDocuments = 0;
+  let processedDeletionOutbox = 0;
+  let permanentDeletionFailures = 0;
+  let prunedCompletedDeletionOutbox = 0;
   let cleanedTempStorageFiles = 0;
   let releasedExpiredReservations = 0;
 
@@ -125,6 +133,9 @@ export async function runScheduledMaintenance(params: {
           clearedExpiredResetTokens: 0,
           deletedExpiredRateBuckets: 0,
           cleanedOrphanedDocuments: 0,
+          processedDeletionOutbox: 0,
+          permanentDeletionFailures: 0,
+          prunedCompletedDeletionOutbox: 0,
           cleanedTempStorageFiles: 0,
           releasedExpiredReservations: 0,
           errors: [],
@@ -309,6 +320,50 @@ export async function runScheduledMaintenance(params: {
     errors.push(`orphaned_documents: ${redactSensitiveText(err instanceof Error ? err.message : String(err))}`);
   }
 
+  // 5b. Process durable storage_deletion_outbox retries & prune completed outbox records past 30-day retention
+  try {
+    const outboxBatch = await processDueStorageDeletionOutboxBatch({
+      db: params.db,
+      storageProvider: params.storageProvider,
+      batchSize,
+      now,
+    });
+    processedDeletionOutbox = outboxBatch.completedCount;
+    permanentDeletionFailures = outboxBatch.permanentFailureCount;
+    if (outboxBatch.errors.length > 0) {
+      errors.push(...outboxBatch.errors);
+    }
+
+    const completedCutoff = new Date(now.getTime() - TERMINAL_INVITATION_RETENTION_MS);
+    const oldCompletedOutbox = await params.db
+      .select({ id: storageDeletionOutbox.id })
+      .from(storageDeletionOutbox)
+      .where(
+        and(
+          eq(storageDeletionOutbox.status, 'completed'),
+          lt(storageDeletionOutbox.completedAt, completedCutoff)
+        )
+      )
+      .limit(batchSize);
+
+    if (oldCompletedOutbox.length > 0) {
+      const pruned = await params.db
+        .delete(storageDeletionOutbox)
+        .where(
+          inArray(
+            storageDeletionOutbox.id,
+            oldCompletedOutbox.map((r) => r.id)
+          )
+        )
+        .returning({ id: storageDeletionOutbox.id });
+      prunedCompletedDeletionOutbox = pruned.length;
+    }
+  } catch (err) {
+    errors.push(
+      `storage_deletion_outbox: ${redactSensitiveText(err instanceof Error ? err.message : String(err))}`
+    );
+  }
+
   // 6. Clean incomplete .tmp artifacts from local private storage (if applicable)
   try {
     if (params.storageProvider.mode === 'local') {
@@ -370,6 +425,9 @@ export async function runScheduledMaintenance(params: {
     clearedExpiredResetTokens,
     deletedExpiredRateBuckets,
     cleanedOrphanedDocuments,
+    processedDeletionOutbox,
+    permanentDeletionFailures,
+    prunedCompletedDeletionOutbox,
     cleanedTempStorageFiles,
     releasedExpiredReservations,
     errors,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
 import { ArrowRight, CheckCircle2, KeyRound, Mail, ShieldCheck } from 'lucide-react';
+import { acceptInvitationWithAuthenticatedSession } from '../lib/authInvitationUi.ts';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
 import type { AuthStatePayload } from '../types.ts';
 
@@ -33,6 +34,8 @@ export function AuthView({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [pendingSession, setPendingSession] = useState<AuthStatePayload | null>(null);
+  const [inviteAcceptError, setInviteAcceptError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!initialVerifyToken) return;
@@ -70,6 +73,7 @@ export function AuthView({
     if (busy) return;
     setError(null);
     setInfo(null);
+    setInviteAcceptError(null);
     try {
       setBusy(true);
       const res = await fetch('/api/auth/login', {
@@ -81,24 +85,63 @@ export function AuthView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Sign in failed.');
 
-      if (inviteToken && data.csrfToken) {
-        await fetch('/api/invitations/accept', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-CSRF-Token': data.csrfToken,
-          },
-          credentials: 'include',
-          body: JSON.stringify({ token: inviteToken }),
+      const authPayload = data as AuthStatePayload;
+      if (inviteToken && authPayload.csrfToken) {
+        const outcome = await acceptInvitationWithAuthenticatedSession({
+          fetchFn: fetch,
+          session: authPayload,
+          inviteToken,
         });
+        if (!outcome.accepted) {
+          setPendingSession(outcome.session);
+          setInviteAcceptError(outcome.errorMessage);
+          return;
+        }
+        onClearUrlParams();
+        await onAuthenticated(outcome.session);
+        return;
       }
+
       onClearUrlParams();
-      await onAuthenticated(data as AuthStatePayload);
+      await onAuthenticated(authPayload);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleRetryPendingInvitation = async () => {
+    if (busy || !pendingSession || !inviteToken) return;
+    setError(null);
+    setInviteAcceptError(null);
+    try {
+      setBusy(true);
+      const outcome = await acceptInvitationWithAuthenticatedSession({
+        fetchFn: fetch,
+        session: pendingSession,
+        inviteToken,
+      });
+      if (!outcome.accepted) {
+        setInviteAcceptError(outcome.errorMessage);
+        return;
+      }
+      setPendingSession(null);
+      onClearUrlParams();
+      await onAuthenticated(outcome.session);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleContinueWithoutInvitation = async () => {
+    if (busy || !pendingSession) return;
+    const sessionToContinue = pendingSession;
+    setPendingSession(null);
+    setInviteAcceptError(null);
+    setInviteToken('');
+    onClearUrlParams();
+    await onAuthenticated(sessionToContinue);
   };
 
   const handleRegister = async (e: React.FormEvent) => {
@@ -238,7 +281,47 @@ export function AuthView({
           </p>
         </div>
 
-        {inviteToken && (
+        {pendingSession && (
+          <div className="space-y-3 text-xs">
+            <div className="p-3 bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] rounded-lg flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>
+                Signed in as <strong>{pendingSession.user?.email}</strong>. Your session is active.
+              </span>
+            </div>
+            {inviteAcceptError && (
+              <div
+                role="alert"
+                className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] rounded-lg"
+              >
+                <div className="font-semibold">Unable to join invited organization</div>
+                <div className="mt-0.5">{inviteAcceptError}</div>
+              </div>
+            )}
+            <div className="flex flex-col sm:flex-row gap-2">
+              {inviteToken && (
+                <button
+                  type="button"
+                  onClick={handleRetryPendingInvitation}
+                  disabled={busy}
+                  className="flex-1 py-2.5 px-3 text-xs font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0A365C] disabled:opacity-50"
+                >
+                  {busy ? 'Retrying...' : 'Retry Invitation'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleContinueWithoutInvitation}
+                disabled={busy}
+                className="flex-1 py-2.5 px-3 text-xs font-medium text-[#0F172A] bg-white border border-[#CBD5E1] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-50"
+              >
+                Continue to Workspace
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!pendingSession && inviteToken && (
           <div className="p-3 bg-[#0F4C81]/5 border border-[#0F4C81]/20 rounded-lg text-xs text-[#0F172A] flex items-start justify-between gap-2">
             <div>
               <div className="font-semibold text-[#0F4C81]">Organization Invitation Detected</div>
@@ -248,7 +331,11 @@ export function AuthView({
             </div>
             <button
               type="button"
-              onClick={() => setInviteToken('')}
+              onClick={() => {
+                setInviteToken('');
+                setInviteAcceptError(null);
+                onClearUrlParams();
+              }}
               className="text-[11px] text-[#475569] hover:text-[#0F172A] shrink-0"
             >
               Clear
@@ -269,7 +356,7 @@ export function AuthView({
           </div>
         )}
 
-        {(mode === 'login' || mode === 'register') && (
+        {!pendingSession && (mode === 'login' || mode === 'register') && (
           <>
             <div className="grid grid-cols-2 gap-1 p-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs font-medium">
               <button
@@ -320,7 +407,7 @@ export function AuthView({
           </>
         )}
 
-        {mode === 'login' && (
+        {!pendingSession && mode === 'login' && (
           <form onSubmit={handlePasswordLogin} className="space-y-3.5 text-xs">
             <div>
               <label className="block font-medium text-[#475569] mb-1">Work Email</label>
@@ -368,7 +455,7 @@ export function AuthView({
           </form>
         )}
 
-        {mode === 'register' && (
+        {!pendingSession && mode === 'register' && (
           <form onSubmit={handleRegister} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -446,7 +533,7 @@ export function AuthView({
           </form>
         )}
 
-        {mode === 'forgot' && (
+        {!pendingSession && mode === 'forgot' && (
           <form onSubmit={handleForgotPassword} className="space-y-3.5 text-xs">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A]">
               <Mail className="w-4 h-4 text-[#0F4C81]" />
@@ -480,7 +567,7 @@ export function AuthView({
           </form>
         )}
 
-        {mode === 'reset' && (
+        {!pendingSession && mode === 'reset' && (
           <form onSubmit={handleResetPassword} className="space-y-3.5 text-xs">
             <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A]">
               <KeyRound className="w-4 h-4 text-[#0F4C81]" />

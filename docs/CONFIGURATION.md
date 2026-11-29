@@ -18,14 +18,14 @@
 | `SESSION_SECRET` | **Yes in prod** | Dev ephemeral key | **>= 32-char** HMAC/token secret (`server/security.ts` fails closed in production if missing or `< 32` chars) |
 | `RATE_LIMIT_HMAC_SECRET` | **Yes in prod** | Dev ephemeral key | **>= 32-char**, non-placeholder HMAC key distinct from `SESSION_SECRET` (`resolveRateLimitHmacSecret()` fails closed in production). Keys `auth:ip-email:*` and `auth:email:*` rate-limit buckets; rotating temporarily clears active 15m buckets without schema migration |
 | `GEMINI_API_KEY` | For live AI extraction | *(unset)* | Server-side API key for `@google/genai` (`gemini-4-hydrogen`). Never prefix with `VITE_` |
-| `STORAGE_PROVIDER` | No | `local` | `'local'` (private filesystem `data/private-storage/`) or `'s3'` (AWS SigV4 object storage) |
+| `STORAGE_PROVIDER` | **Yes (`s3` in prod)** | `local` (dev/test only) | `'local'` (private filesystem `data/private-storage/`, dev/test only) or `'s3'` (AWS SigV4 object storage; **mandatory & fail-closed in `NODE_ENV=production`**) |
 | `LOCAL_STORAGE_DIR` | No | `data/private-storage` | Private local object storage directory when `STORAGE_PROVIDER=local` |
 | `S3_ENDPOINT` | If `STORAGE_PROVIDER=s3` | *(unset)* | S3 / Cloudflare R2 / MinIO endpoint URL |
 | `S3_REGION` | No | `auto` | S3 region for SigV4 signing (`us-east-1`, `ap-south-1`, `auto`); unset, empty, or masked (`••••`/`****`) values resolve to `auto`, while configured regions trim surrounding quotes/whitespace |
 | `S3_BUCKET` | If `STORAGE_PROVIDER=s3` | *(unset)* | Private bucket name (block all public access) |
 | `S3_ACCESS_KEY_ID` | If `STORAGE_PROVIDER=s3` | *(unset)* | S3 access key ID |
 | `S3_SECRET_ACCESS_KEY` | If `STORAGE_PROVIDER=s3` | *(unset)* | S3 secret access key |
-| `RESEND_API_KEY` | **Yes for live email** | *(unset)* | Enables `ResendEmailProvider` for verification, reset, and invite emails; otherwise uses `DevOutboxEmailProvider` |
+| `RESEND_API_KEY` | **Yes in prod** | `DevOutbox` (dev/test only) | Enables `ResendEmailProvider` for verification, reset, and invite emails; **`NODE_ENV=production` fails closed** if missing/placeholder, while dev/test uses `DevOutboxEmailProvider` |
 | `EMAIL_FROM` | If `RESEND_API_KEY` set | `NORUS QUOTEFLOW <noreply@norus.local>` | Verified sender address (`Name <user@domain>` or `user@domain`); validated on startup |
 | `APP_URL` | **Yes in prod** | *(runtime-injected)* | Public HTTPS base URL used for email links and CORS origin allowlist |
 | `ALLOWED_ORIGINS` | No | *(unset)* | Comma-separated extra allowed browser origins for `/api/*` |
@@ -79,13 +79,13 @@
 | # | Area | Exact Requirement & Configuration | Safety / Verification Note |
 | :--- | :--- | :--- | :--- |
 | 1 | **Cloud SQL Backup & Recovery** | Enable automated daily backups + **7-day Point-in-Time Recovery (PITR)**; capture an on-demand pre-migration Cloud SQL snapshot (`gcloud sql backups create`) before executing any DDL | Never modify production/staging Cloud SQL directly without a verified recent snapshot |
-| 2 | **`0001` & `0002` Schema Migrations** | Against backed-up PostgreSQL 15+ Cloud SQL: (a) run `drizzle/0001_tenant_integrity_preflight.sql` (must return `0` cross-org rows); (b) execute `drizzle/0001_tenant_integrity.sql` (`BEGIN;...COMMIT;`); (c) execute `drizzle/0002_usage_quotas_and_tokens.sql` (`BEGIN;...COMMIT;`); (d) keep both `_rollback.sql` scripts ready | `0001` passed CI Run `#12`; `0002` wired into CI `.github/workflows/ci.yml`; neither executed on Cloud SQL |
+| 2 | **`0001`, `0002` & `0003` Schema Migrations** | Against backed-up PostgreSQL 15+ Cloud SQL: (a) run `drizzle/0001_tenant_integrity_preflight.sql` (must return `0` cross-org rows); (b) execute `drizzle/0001_tenant_integrity.sql` (`BEGIN;...COMMIT;`); (c) execute `drizzle/0002_usage_quotas_and_tokens.sql` (`BEGIN;...COMMIT;`); (d) execute `drizzle/0003_storage_deletion_outbox.sql` (`BEGIN;...COMMIT;`); (e) keep all `_rollback.sql` scripts ready | `0001` passed CI Run `#12`; `0002` wired into CI `.github/workflows/ci.yml`; `0003` authored in Task 025; none executed on managed Cloud SQL |
 | 3 | **Founder Account Bootstrap** | Claim `org-kalyani-hydraulics` (`0` owners) via `npm run org:bootstrap-owner -- --org-id=org-kalyani-hydraulics --issue-token --email="<founder-email>" --ttl-hours=72` (or `--claim-direct`) | Protected by `organizations FOR UPDATE` lock; rejects duplicate owners (`409`) |
 | 4 | **`SESSION_SECRET` & `RATE_LIMIT_HMAC_SECRET`** | Generate two distinct cryptographically random `>= 32`-character secrets (`openssl rand -base64 48`) stored in Secret Manager | Both `getSigningSecret()` and `resolveRateLimitHmacSecret()` fail closed on boot in `NODE_ENV=production` if unset, placeholder/masked, `< 32` chars, or equal to each other |
 | 5 | **Canonical URL, CORS & Cookies** | Set `APP_URL="https://<prod-domain>"`, `ALLOWED_ORIGINS="https://<prod-domain>"`, `COOKIE_SAMESITE="lax"` (for dedicated custom domain; leave unset/`none` only if embedded in HTTPS iframe), and `TRUST_PROXY_HOPS` matching exact proxy hop depth (`1` Cloud Run LB, `2` CDN+LB) | Prevents `Host`-header link construction fallback in `getAppBaseUrl(req)` and ensures accurate `req.ip` / prefix rate limiting |
 | 6 | **Gemini API Configuration** | Store `GEMINI_API_KEY` in Secret Manager (`server/geminiExtractor.ts` only; never `VITE_` prefixed) | Run `RUN_LIVE_GEMINI_TESTS=true` staging smoke check once before opening customer traffic |
-| 7 | **Resend Outbound Email** | Provision `RESEND_API_KEY` and domain-verified `EMAIL_FROM` (`SPF`, `DKIM`, `DMARC` DNS records) | Mandatory: without `RESEND_API_KEY`, `createEmailProvider()` silently falls back to `DevOutboxEmailProvider` (`GET /api/health/ready` shows `email.mode: "dev_outbox"`) |
-| 8 | **Private S3-Compatible Storage** | Provision Cloudflare R2 or AWS S3 private bucket (all public access blocked) with `STORAGE_PROVIDER="s3"`, `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (+ bucket CORS `GET` rule if browsers fetch signed URLs directly) | Mandatory for stateless/multi-replica Cloud Run; default `'local'` filesystem loses uploads across container restarts/replicas |
+| 7 | **Resend Outbound Email** | Provision `RESEND_API_KEY` and domain-verified `EMAIL_FROM` (`SPF`, `DKIM`, `DMARC` DNS records) | Mandatory: `createEmailProvider()` **fails closed on startup** in `NODE_ENV=production` unless both `RESEND_API_KEY` and a non-placeholder `EMAIL_FROM` are valid (`DevOutboxEmailProvider` is restricted to dev/test) |
+| 8 | **Private S3-Compatible Storage** | Provision Cloudflare R2 or AWS S3 private bucket (all public access blocked) with `STORAGE_PROVIDER="s3"`, `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` (+ bucket CORS `GET` rule if browsers fetch signed URLs directly) | Mandatory: `createObjectStorageProvider()` **fails closed on startup** in `NODE_ENV=production` unless `STORAGE_PROVIDER="s3"` and non-placeholder `S3_*` config are provided (`local` storage is rejected in prod) |
 | 9 | **PostgreSQL TLS / Proxy Socket** | Prefer Cloud SQL Auth Proxy Unix socket (`SQL_HOST="/app/cloudsql/<connection_name>"`) **OR** enforce verified TCP TLS (`SQL_SSL="true"` + `SQL_SSL_CA` PEM/path; avoid `SQL_SSL_ALLOW_SELF_SIGNED=true`) | `buildPgSslConfig()` enforces `rejectUnauthorized: true` by default on TCP TLS |
 | 10 | **Firebase Authorized Domains & IAM Revocation** | Add staging and production hostnames (`*.run.app` and custom domain) to **Firebase Console → Authentication → Settings → Authorized Domains**, and ensure the Cloud Run service account holds Identity Toolkit permission for `favorable-emblem-zxq1s` (`FIREBASE_CHECK_REVOKED` defaults `true` in prod) | Unlisted domains trigger `auth/unauthorized-domain` in browser popups; missing IAM permissions fail token revocation checks cleanly without silent unchecked fallback |
 | 11 | **CSP Enforcement** | Roll out to staging first with `CSP_MODE="report-only"` (prod default), inspect browser console / logs across Google Sign-In, PDF/XLSX download, and AI upload flows, then switch `CSP_MODE="enforce"` before production cutover | `buildProductionCspPolicy()` omits `*` wildcards and `'unsafe-eval'` |
@@ -97,13 +97,13 @@
 - [ ] Latest commit built and passed CI (`verify` + `browser-e2e`) with `NODE_ENV=production` and `DEMO_MODE` unset (verified `demoMode: false` on `/api/auth/me`).
 - [ ] All Secret Manager entries (`SESSION_SECRET`, `RATE_LIMIT_HMAC_SECRET`, `SQL_*`, `GEMINI_API_KEY`, `RESEND_API_KEY`, `S3_*`) mounted and verified non-placeholder.
 - [ ] `APP_URL`, `ALLOWED_ORIGINS`, `EMAIL_FROM`, `COOKIE_SAMESITE`, `TRUST_PROXY_HOPS`, and `CSP_MODE=enforce` verified in Cloud Run env.
-- [ ] Cloud SQL backup + `0001_tenant_integrity_preflight.sql` + `0001_tenant_integrity.sql` + `0002_usage_quotas_and_tokens.sql` completed cleanly.
+- [ ] Cloud SQL backup + `0001_tenant_integrity_preflight.sql` + `0001_tenant_integrity.sql` + `0002_usage_quotas_and_tokens.sql` + `0003_storage_deletion_outbox.sql` completed cleanly.
 - [ ] Deploy new revision at `0%` traffic (`--no-traffic`), run `curl -sf https://<staging-tag>/api/health/ready` (`database.ok: true`, `storage.ok: true`, `email.mode: "resend"`), smoke-test login + Google popup + PDF upload + comparison export, then shift traffic to `100%`.
 
 ### 2. Backup & Rollback Checklist
 - [ ] Record current working Cloud Run revision name and on-demand Cloud SQL backup ID prior to change.
 - [ ] **Application-only regression:** Route `100%` Cloud Run traffic back to prior revision (`gcloud run services update-traffic ... --to-revisions=<PREV>=100`); verify `/api/health/ready`.
-- [ ] **Schema rollback (if `0002` / `0001` triggered post-apply issues):** Pause writes/scale to maintenance if needed, run `drizzle/0002_usage_quotas_and_tokens_rollback.sql` (and `drizzle/0001_tenant_integrity_rollback.sql` if reverting `0001`), then roll traffic back; restore PITR/snapshot only if corrupted data must be rewound.
+- [ ] **Schema rollback (if `0003` / `0002` / `0001` triggered post-apply issues):** Pause writes/scale to maintenance if needed, run `drizzle/0003_storage_deletion_outbox_rollback.sql` / `drizzle/0002_usage_quotas_and_tokens_rollback.sql` / `drizzle/0001_tenant_integrity_rollback.sql` in reverse order, then roll traffic back; restore PITR/snapshot only if corrupted data must be rewound.
 
 ### 3. Incident Response Checklist
 - [ ] Inspect structured JSON logs using `X-Request-Id` from failing API responses or `ERROR_WEBHOOK_URL` alerts (`GET /api/health/ready` identifies DB vs. S3 vs. config failure).
@@ -130,10 +130,10 @@
 | Prerequisite | Status | Observed Evidence |
 | :--- | :--- | :--- |
 | Cloud SQL backup & recovery procedure | `NOT CONFIGURED` / `UNKNOWN / CANNOT VERIFY` | Runbook documented above; live GCP PITR/snapshots not inspectable from sandbox |
-| `0001` & `0002` migration status | `NOT CONFIGURED` *(0001 CI PG16 Verified; 0002 Added to CI)* | `0001` passed CI Run `#12`; `0002` authored in Task 017; neither applied to live Cloud SQL |
+| `0001`, `0002` & `0003` migration status | `NOT CONFIGURED` *(0001 CI PG16 Verified; 0002 Added to CI; 0003 Authored Task 025)* | `0001` passed CI Run `#12`; `0002` authored in Task 017; `0003` authored in Task 025; none applied to live Cloud SQL |
 | Organization owner bootstrap | `NOT CONFIGURED` | `scripts/bootstrap-org-owner.ts` present; `org-kalyani-hydraulics` awaits founder claim |
-| Private S3/R2 storage | `NOT CONFIGURED` | `/api/health` shows `storageProvider: "local"`; `STORAGE_PROVIDER` / `S3_*` unset |
-| Resend verified email domain | `NOT CONFIGURED` | `/api/health` shows `emailProvider: "dev_outbox"`; `RESEND_API_KEY` / `EMAIL_FROM` unset |
+| Private S3/R2 storage | `NOT CONFIGURED` | Local dev/test defaults `local`; `NODE_ENV=production` fails closed unless `STORAGE_PROVIDER=s3` + `S3_*` configured |
+| Resend verified email domain | `NOT CONFIGURED` | Local dev/test uses `DevOutboxEmailProvider`; `NODE_ENV=production` fails closed unless `RESEND_API_KEY` + valid `EMAIL_FROM` configured |
 | Firebase Authorized Domains | `UNKNOWN / CANNOT VERIFY` | `googleAuthConfigured: true` locally; Firebase Console domain list requires console inspection |
 | `CSP_MODE=enforce` | `NOT CONFIGURED` | `CSP_MODE` unset (defaults to `report-only` in `NODE_ENV=production`) |
 | `ERROR_WEBHOOK_URL` & monitoring | `NOT CONFIGURED` | `ERROR_WEBHOOK_URL` unset; external Cloud Monitoring uptime alerts unverified |

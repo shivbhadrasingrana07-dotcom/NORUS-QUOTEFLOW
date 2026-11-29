@@ -31,6 +31,7 @@ import {
   rfqItems,
   rfqs,
   sessions,
+  storageDeletionOutbox,
   storedDocuments,
   suppliers,
   users,
@@ -360,6 +361,9 @@ export async function cleanupTestOrganizationsAndUsers(params: {
     await db.delete(awards).where(inArray(awards.organizationId, orgIds));
     await db.delete(quotationLines).where(inArray(quotationLines.organizationId, orgIds));
     await db.delete(quotations).where(inArray(quotations.organizationId, orgIds));
+    await db
+      .delete(storageDeletionOutbox)
+      .where(inArray(storageDeletionOutbox.organizationId, orgIds));
     await db.delete(storedDocuments).where(inArray(storedDocuments.organizationId, orgIds));
     await db.delete(rfqItems).where(inArray(rfqItems.organizationId, orgIds));
     await db.delete(rfqs).where(inArray(rfqs.organizationId, orgIds));

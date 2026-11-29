@@ -12,7 +12,7 @@ NORUS QUOTEFLOW is a multi-tenant TypeScript full-stack SaaS web application ser
 |  - Command Center, RFQ List, RFQ Workspace, Suppliers, Price Memory    |
 |  - ExtractionReviewPane (Signed Private Doc Previews + Buffered Edits) |
 |  - ComparisonMatrixPane (shared rankQuotations + split award)          |
-|  - Exporters (src/lib/exporters.ts -> jsPDF + SheetJS XLSX)            |
+|  - Exporters (src/lib/exporters.ts -> jsPDF + write-excel-file XLSX)   |
 +-----------------------------------+------------------------------------+
                                     | HTTPS Cookies (nf_session) + X-CSRF-Token
                                     v
@@ -34,9 +34,9 @@ NORUS QUOTEFLOW is a multi-tenant TypeScript full-stack SaaS web application ser
                       v                               v
 +-----------------------------------+   +--------------------------------+
 | Cloud SQL PostgreSQL 18.6         |   | Private Object Storage         |
-|  - 17 relational tables           |   |  - S3-compatible (AWS SigV4)   |
-|  - Strict organization_id scoping |   |  - Local private dir fallback  |
-|  - rate_limit_buckets             |   |  - Short-lived signed URLs     |
+|  - 21 relational tables           |   |  - S3-compatible (AWS SigV4)   |
+|  - Strict organization_id scoping |   |  - Local private dir (dev/test)|
+|  - rate_limit_buckets & outbox    |   |  - Short-lived signed URLs     |
 +-----------------------------------+   +--------------------------------+
 ```
 
@@ -44,7 +44,7 @@ NORUS QUOTEFLOW is a multi-tenant TypeScript full-stack SaaS web application ser
 
 1. **Dual Server-Verified Authentication (`server/security.ts`, `server/firebase-admin.ts`, `src/lib/firebase.ts`):**
    - Passwords hashed with Node `crypto.scrypt` + 16-byte salt; tokens stored exclusively as `SHA-256` hashes; password reset revokes all active user sessions; `createSessionTx` caps active sessions at `10` per user by revoking oldest sessions beyond the cap.
-   - Google Sign-In uses minimal OAuth scopes (`openid`, `email`, `profile`) with `prompt: 'select_account'`. `verifyFirebaseIdToken` defaults `checkRevoked` to `false` (opt-in via `FIREBASE_CHECK_REVOKED=true`), validates Google X.509 RS256 signature, `exp`, `aud`, and `iss` against `firebase-applet-config.json`, and checks readiness dynamically via `isGoogleAuthConfigured()`. Linking an existing password account requires `email_verified === true`.
+   - Google Sign-In uses minimal OAuth scopes (`openid`, `email`, `profile`) with `prompt: 'select_account'`. `verifyFirebaseIdToken` uses `resolveFirebaseCheckRevoked()` (defaulting to `true` fail-closed in `NODE_ENV=production`, `false` in dev/test unless `'true'`), validates Google X.509 RS256 signature, `exp`, `aud`, and `iss` against `firebase-applet-config.json`, and checks readiness dynamically via `isGoogleAuthConfigured()`. Linking an existing password account requires verified Google email (`403` otherwise) and rejects automatic linking onto unverified password accounts (`409 Conflict`).
 2. **Multi-Tenancy, 5-Role RBAC & First-Owner Bootstrap (`server/pgStore.ts`, `server/rbac.ts`, `server/ownerBootstrap.ts`):**
    - Every procurement domain row is scoped by `organization_id`, reinforced by composite same-organization foreign keys and functional uniqueness indexes in `drizzle/0001_tenant_integrity.sql` (see `docs/DATABASE_SCHEMA.md` for the documented `price_history` exception). `audit_logs` immutability is **application-enforced** (insert-only store helpers).
    - Migrated owner-less organizations (such as `org-kalyani-hydraulics`) require explicit operator/founder bootstrap via `scripts/bootstrap-org-owner.ts`, which acquires a `FOR UPDATE` lock on the `organizations` row inside a transaction before verifying `activeOwnerCount === 0`.
@@ -53,7 +53,7 @@ NORUS QUOTEFLOW is a multi-tenant TypeScript full-stack SaaS web application ser
    - `server.ts` emits a strict `Content-Security-Policy` / `Content-Security-Policy-Report-Only` header built via `buildProductionCspPolicy()` (no `*` wildcards, no `'unsafe-eval'`, Firebase/Google auth popup origins scoped explicitly; defaults to `report-only` in `NODE_ENV=production` or `CSP_MODE=report-only`, and enforces when `CSP_MODE=enforce`) alongside configurable `COOKIE_SAMESITE` (`resolveCookieSameSite()`).
    - `S3CompatibleStorageProvider` enforces `AbortController` timeouts (`15s` object ops / `5s` readiness probe).
    - Unhandled `500` errors emit redacted `unhandled_server_error` events and trigger `ErrorTrackerHook` / `ERROR_WEBHOOK_URL` while returning `{ error: 'Internal server error.', requestId }` to clients.
-   - `runScheduledMaintenance` uses a dedicated-connection PostgreSQL advisory lock (`pg_try_advisory_lock`) to prevent concurrent overlap, runs bounded batches (`500` rows/run), and deletes unreferenced `stored_documents` DB rows **only after** `storageProvider.deleteObject` succeeds (retaining DB rows on storage error for retry).
+   - `runScheduledMaintenance` uses a dedicated-connection PostgreSQL advisory lock (`pg_try_advisory_lock`) to prevent concurrent overlap, runs bounded batches (`500` rows/run), retries pending `storage_deletion_outbox` records (with tenant-prefix and `stored_documents` reference guards, exponential backoff, and `failed_permanent` observability), and deletes unreferenced `stored_documents` DB rows **only after** `storageProvider.deleteObject` succeeds.
 4. **Isolated Spreadsheet Ingestion (`server/spreadsheetWorker.mjs`, `server/geminiExtractor.ts`):**
    - CSV, TSV, and plain UTF-8 text `.xls` uploads parse through a native RFC-4180 parser with delimiter detection and a `65,536`-character raw cell cap; `.xlsx` files undergo strict ZIP container inspection (ZIP bomb, encrypted entries, unsupported compression methods, LFH/CD parity, span overlaps, backslash/NUL path traversal, and `vbaProject.bin` rejection) followed by `read-excel-file/node` (`saxen` streaming SAX XML parser) inside an ephemeral child process (`--max-old-space-size=128`, `5s` timeout, secret-stripped `env`), while binary OLE2 `.xls` uploads undergo `inspectOle2Container()` (`422` corrupt header, `415` VBA macros) and return an actionable `415` instructing users to save as `.xlsx` or `.csv`. Invoked by both authenticated Gemini extraction and offline demo parsing.
 5. **Award Revision, Split-Item Precision & Lock Ordering (`src/lib/ranking.ts`, `src/lib/awardValidation.ts`, `server/pgStore.ts`, `server/demoWorkspace.ts`):**
@@ -71,7 +71,7 @@ NORUS QUOTEFLOW is a multi-tenant TypeScript full-stack SaaS web application ser
 
 ### Pool, Schema & Integrity Posture (Verified on Live PostgreSQL 18.6)
 - **Connection Pooling (`src/db/index.ts`):** Lazy singleton `pg.Pool` (`max: 10`, `connectionTimeoutMillis: 15000`) configured via `buildPgSslConfig()`, connecting over Cloud SQL Unix socket (`/app/cloudsql/...`) in managed runtime or TCP TLS (`SQL_SSL=true`) enforcing `rejectUnauthorized: true` by default with optional `SQL_SSL_CA` (inline PEM or file path) and explicit `SQL_SSL_ALLOW_SELF_SIGNED=true` override.
-- **Constraints & Indexes:** All 17 tables enforce primary keys, `organization_id` foreign keys, unique constraints (`users.email`, `organizations.slug`, `rfqs(organization_id, rfq_number)`, `organization_memberships(organization_id, user_id)`), and `ON DELETE RESTRICT` guards on `award_allocations` referencing historical `approved`, `pending`, and `rejected` award quotations.
+- **Constraints & Indexes:** All 21 tables enforce primary keys, `organization_id` foreign keys, unique constraints (`users.email`, `organizations.slug`, `rfqs(organization_id, rfq_number)`, `organization_memberships(organization_id, user_id)`), and `ON DELETE RESTRICT` guards on `award_allocations` referencing historical `approved`, `pending`, and `rejected` award quotations.
 
 ### Backup, PITR & Rollback Runbook
 1. **Managed Automated Backups & PITR (Production Requirement):**
@@ -88,7 +88,7 @@ NORUS QUOTEFLOW is a multi-tenant TypeScript full-stack SaaS web application ser
    ```
    - Never restore into the live database without taking a fresh pre-restore snapshot and verifying row counts (`organizations`, `rfqs`, `quotations`, `awards`) against `org-kalyani-hydraulics` and active tenant records.
 3. **Migration Rollback Strategy:**
-   - Schema changes use explicit SQL migrations under `drizzle/` (`0000_illegal_major_mapleleaf.sql`, `0001_tenant_integrity_preflight.sql`, `0001_tenant_integrity.sql`, and `0001_tenant_integrity_rollback.sql`). Before applying schema changes to Cloud SQL, run the preflight diagnostic query, take a Cloud SQL on-demand backup, and keep the corresponding rollback script ready alongside backup/PITR recovery.
+   - Schema changes use explicit SQL migrations under `drizzle/` (`0000_illegal_major_mapleleaf.sql`, `0001_tenant_integrity_preflight.sql`, `0001_tenant_integrity.sql`, `0002_usage_quotas_and_tokens.sql`, `0003_storage_deletion_outbox.sql`, and their `_rollback.sql` scripts). Before applying schema changes to Cloud SQL, run the preflight diagnostic query, take a Cloud SQL on-demand backup, and keep the corresponding rollback script ready alongside backup/PITR recovery.
 
 ### Estimated Monthly Cloud SQL Cost (`asia-southeast1` Planning Estimates)
 *Note: Indicative GCP Cloud SQL PostgreSQL planning ranges for `asia-southeast1` (not live billing invoices); verify exact SKU pricing in GCP Pricing Calculator before provisioning.*

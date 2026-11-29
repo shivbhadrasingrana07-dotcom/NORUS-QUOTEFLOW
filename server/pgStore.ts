@@ -17,6 +17,7 @@ import {
   rfqItems,
   rfqs,
   sessions,
+  storageDeletionOutbox,
   storedDocuments,
   suppliers,
   users,
@@ -231,6 +232,44 @@ export class PgDataStore {
     });
   }
 
+  private async redeemInvitationTx(
+    tx: Parameters<Parameters<DrizzleDb['transaction']>[0]>[0],
+    params: {
+      rawToken: string;
+      userEmail: string;
+      invalidMessage: string;
+      emailMismatchMessage: (invEmail: string) => string;
+    }
+  ): Promise<typeof invitations.$inferSelect> {
+    const inviteHash = sha256Hex(params.rawToken);
+    const now = new Date();
+    const [inv] = await tx
+      .update(invitations)
+      .set({
+        status: 'accepted',
+        acceptedAt: now,
+      })
+      .where(
+        and(
+          eq(invitations.tokenHash, inviteHash),
+          eq(invitations.status, 'pending'),
+          gt(invitations.expiresAt, now)
+        )
+      )
+      .returning();
+
+    if (!inv) {
+      throw new StoreError(400, params.invalidMessage);
+    }
+
+    if (normalizeEmail(inv.email) !== normalizeEmail(params.userEmail)) {
+      // Throwing inside the transaction rolls back the conditional UPDATE so the invitation remains pending.
+      throw new StoreError(403, params.emailMismatchMessage(inv.email));
+    }
+
+    return inv;
+  }
+
   private async getUserOrganizations(
     txOrDb: Parameters<Parameters<DrizzleDb['transaction']>[0]>[0] | DrizzleDb,
     userId: string
@@ -356,22 +395,13 @@ export class PgDataStore {
         let joinedRole: UserRole = 'owner';
 
         if (params.inviteToken) {
-          const inviteHash = sha256Hex(params.inviteToken);
-          const [inv] = await tx
-            .select()
-            .from(invitations)
-            .where(eq(invitations.tokenHash, inviteHash))
-            .limit(1);
-
-          if (!inv || inv.status !== 'pending' || inv.expiresAt.getTime() <= Date.now()) {
-            throw new StoreError(400, 'This organization invitation is invalid or has expired.');
-          }
-          if (normalizeEmail(inv.email) !== email) {
-            throw new StoreError(
-              403,
-              'Invitation email does not match the registering email address.'
-            );
-          }
+          const inv = await this.redeemInvitationTx(tx, {
+            rawToken: params.inviteToken,
+            userEmail: email,
+            invalidMessage: 'This organization invitation is invalid or has expired.',
+            emailMismatchMessage: () =>
+              'Invitation email does not match the registering email address.',
+          });
 
           await tx.insert(users).values({
             id: userId,
@@ -395,11 +425,6 @@ export class PgDataStore {
             role: joinedRole,
             status: 'active',
           });
-
-          await tx
-            .update(invitations)
-            .set({ status: 'accepted', acceptedAt: new Date() })
-            .where(eq(invitations.id, inv.id));
 
           await this.appendAuditTx(tx, {
             organizationId: inv.organizationId,
@@ -574,6 +599,7 @@ export class PgDataStore {
           .select()
           .from(users)
           .where(eq(users.firebaseUid, params.firebaseUid))
+          .for('update')
           .limit(1);
 
         if (!userRow) {
@@ -581,6 +607,7 @@ export class PgDataStore {
             .select()
             .from(users)
             .where(eq(users.email, email))
+            .for('update')
             .limit(1);
         }
 
@@ -590,21 +617,13 @@ export class PgDataStore {
           let joinedRole: UserRole = 'owner';
 
           if (params.inviteToken) {
-            const inviteHash = sha256Hex(params.inviteToken);
-            const [inv] = await tx
-              .select()
-              .from(invitations)
-              .where(eq(invitations.tokenHash, inviteHash))
-              .limit(1);
-            if (!inv || inv.status !== 'pending' || inv.expiresAt.getTime() <= Date.now()) {
-              throw new StoreError(400, 'This invitation is invalid or has expired.');
-            }
-            if (normalizeEmail(inv.email) !== email) {
-              throw new StoreError(
-                403,
-                'Your Google email does not match the invited email address.'
-              );
-            }
+            const inv = await this.redeemInvitationTx(tx, {
+              rawToken: params.inviteToken,
+              userEmail: email,
+              invalidMessage: 'This invitation is invalid or has expired.',
+              emailMismatchMessage: () =>
+                'Your Google email does not match the invited email address.',
+            });
             targetOrgId = inv.organizationId;
             joinedRole = inv.role as UserRole;
 
@@ -626,11 +645,6 @@ export class PgDataStore {
               role: joinedRole,
               status: 'active',
             });
-
-            await tx
-              .update(invitations)
-              .set({ status: 'accepted', acceptedAt: new Date() })
-              .where(eq(invitations.id, inv.id));
 
             await this.appendAuditTx(tx, {
               organizationId: targetOrgId,
@@ -693,30 +707,34 @@ export class PgDataStore {
 
           [userRow] = await tx.select().from(users).where(eq(users.id, userId)).limit(1);
         } else {
+          if (userRow.firebaseUid && userRow.firebaseUid !== params.firebaseUid) {
+            throw new StoreError(
+              409,
+              'This email address is already linked to a different Google account.'
+            );
+          }
           if (!userRow.firebaseUid && !params.emailVerified) {
             throw new StoreError(
               403,
               'Google account email must be verified before linking to an existing account.'
             );
           }
+          if (!userRow.firebaseUid && !userRow.emailVerified) {
+            throw new StoreError(
+              409,
+              'An unverified account with this email already exists. Verify your email or reset your password before linking Google Sign-In.'
+            );
+          }
 
           let invitedOrgId: string | null = null;
           if (params.inviteToken) {
-            const inviteHash = sha256Hex(params.inviteToken);
-            const [inv] = await tx
-              .select()
-              .from(invitations)
-              .where(eq(invitations.tokenHash, inviteHash))
-              .limit(1);
-            if (!inv || inv.status !== 'pending' || inv.expiresAt.getTime() <= Date.now()) {
-              throw new StoreError(400, 'This invitation is invalid or has expired.');
-            }
-            if (normalizeEmail(inv.email) !== email) {
-              throw new StoreError(
-                403,
-                'Your Google email does not match the invited email address.'
-              );
-            }
+            const inv = await this.redeemInvitationTx(tx, {
+              rawToken: params.inviteToken,
+              userEmail: email,
+              invalidMessage: 'This invitation is invalid or has expired.',
+              emailMismatchMessage: () =>
+                'Your Google email does not match the invited email address.',
+            });
 
             const [existingMem] = await tx
               .select()
@@ -738,11 +756,6 @@ export class PgDataStore {
                 status: 'active',
               });
             }
-
-            await tx
-              .update(invitations)
-              .set({ status: 'accepted', acceptedAt: new Date() })
-              .where(eq(invitations.id, inv.id));
 
             await this.appendAuditTx(tx, {
               organizationId: inv.organizationId,
@@ -1545,24 +1558,15 @@ export class PgDataStore {
       if (!params.rawToken) {
         throw new StoreError(400, 'Invitation token is required.');
       }
-      const tokenHash = sha256Hex(params.rawToken);
 
       return await this.db.transaction(async (tx) => {
-        const [inv] = await tx
-          .select()
-          .from(invitations)
-          .where(eq(invitations.tokenHash, tokenHash))
-          .limit(1);
-
-        if (!inv || inv.status !== 'pending' || inv.expiresAt.getTime() <= Date.now()) {
-          throw new StoreError(400, 'This invitation is invalid or has expired.');
-        }
-        if (normalizeEmail(inv.email) !== normalizeEmail(params.userEmail)) {
-          throw new StoreError(
-            403,
-            `This invitation was issued to ${inv.email} and cannot be accepted by ${params.userEmail}.`
-          );
-        }
+        const inv = await this.redeemInvitationTx(tx, {
+          rawToken: params.rawToken,
+          userEmail: params.userEmail,
+          invalidMessage: 'This invitation is invalid or has expired.',
+          emailMismatchMessage: (invEmail) =>
+            `This invitation was issued to ${invEmail} and cannot be accepted by ${params.userEmail}.`,
+        });
 
         const [org] = await tx
           .select()
@@ -1592,11 +1596,6 @@ export class PgDataStore {
             status: 'active',
           });
         }
-
-        await tx
-          .update(invitations)
-          .set({ status: 'accepted', acceptedAt: new Date() })
-          .where(eq(invitations.id, inv.id));
 
         await tx
           .update(sessions)
@@ -3989,7 +3988,7 @@ export class PgDataStore {
     actorUserId: string;
     actorName: string;
     actorRole: UserRole;
-  }): Promise<{ deletedDocument?: { id: string; storageKey: string } }> {
+  }): Promise<{ deletedDocument?: { id: string; storageKey: string; outboxId: string } }> {
     try {
       return await this.db.transaction(async (tx) => {
         const [targetLookup] = await tx
@@ -4058,38 +4057,65 @@ export class PgDataStore {
           );
         }
 
-        let deletedDoc: { id: string; storageKey: string } | undefined;
-        if (target.documentId) {
-          const [doc] = await tx
-            .select()
-            .from(storedDocuments)
-            .where(
-              and(
-                eq(storedDocuments.id, target.documentId),
-                eq(storedDocuments.organizationId, params.organizationId)
-              )
-            )
-            .limit(1);
-          if (doc) {
-            deletedDoc = { id: doc.id, storageKey: doc.storageKey };
-          }
-        }
-
         await tx
           .delete(quotations)
           .where(
             and(eq(quotations.id, target.id), eq(quotations.organizationId, params.organizationId))
           );
 
-        if (deletedDoc) {
-          await tx
-            .delete(storedDocuments)
+        let deletedDoc: { id: string; storageKey: string; outboxId: string } | undefined;
+        if (target.documentId) {
+          const [stillReferenced] = await tx
+            .select({ id: quotations.id })
+            .from(quotations)
             .where(
               and(
-                eq(storedDocuments.id, deletedDoc.id),
-                eq(storedDocuments.organizationId, params.organizationId)
+                eq(quotations.documentId, target.documentId),
+                eq(quotations.organizationId, params.organizationId)
               )
-            );
+            )
+            .limit(1);
+
+          if (!stillReferenced) {
+            const [doc] = await tx
+              .select()
+              .from(storedDocuments)
+              .where(
+                and(
+                  eq(storedDocuments.id, target.documentId),
+                  eq(storedDocuments.organizationId, params.organizationId)
+                )
+              )
+              .limit(1);
+
+            if (doc) {
+              await tx
+                .delete(storedDocuments)
+                .where(
+                  and(
+                    eq(storedDocuments.id, doc.id),
+                    eq(storedDocuments.organizationId, params.organizationId)
+                  )
+                );
+
+              const outboxId = makeId('delbox');
+              await tx
+                .insert(storageDeletionOutbox)
+                .values({
+                  id: outboxId,
+                  organizationId: params.organizationId,
+                  storedDocumentId: doc.id,
+                  storageProvider: doc.storageProvider,
+                  storageKey: doc.storageKey,
+                  status: 'pending',
+                  attemptCount: 0,
+                  nextRetryAt: new Date(),
+                })
+                .onConflictDoNothing();
+
+              deletedDoc = { id: doc.id, storageKey: doc.storageKey, outboxId };
+            }
+          }
         }
 
         await this.appendAuditTx(tx, {

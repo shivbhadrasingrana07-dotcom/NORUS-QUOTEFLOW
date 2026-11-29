@@ -143,6 +143,7 @@ export interface AuthStatePayload {
   csrfToken: string | null;
   googleAuthEnabled: boolean;
   demoMode?: boolean;
+  verificationEmailSent?: boolean;
 }
 
 export interface Supplier {
