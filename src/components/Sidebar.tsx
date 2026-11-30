@@ -39,6 +39,7 @@ interface SidebarProps {
   pendingApprovalCount: number;
   onSwitchOrganization: (orgId: string) => Promise<void>;
   onSignOut?: () => Promise<void>;
+  onOpenPublicSite?: () => void;
   demoMode?: boolean;
 }
 
@@ -53,6 +54,7 @@ export function Sidebar({
   pendingApprovalCount,
   onSwitchOrganization,
   onSignOut,
+  onOpenPublicSite,
   demoMode = false,
 }: SidebarProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -221,6 +223,18 @@ export function Sidebar({
             </div>
           </div>
         </div>
+        {onOpenPublicSite && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              onOpenPublicSite();
+            }}
+            className="w-full flex items-center justify-center px-3 py-1.5 text-xs font-medium text-[#0F4C81] hover:bg-[#F8FAFC] rounded-md border border-[#E2E8F0] transition-colors"
+          >
+            <span>Product Website & Pricing</span>
+          </button>
+        )}
         {!demoMode && onSignOut && (
           <button
             type="button"

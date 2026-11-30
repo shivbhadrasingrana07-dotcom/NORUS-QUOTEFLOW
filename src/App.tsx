@@ -12,8 +12,16 @@ import {
   SuppliersView,
 } from './components/SecondaryViews.tsx';
 import { NavSection, Sidebar } from './components/Sidebar.tsx';
+import { PublicSiteRouter } from './components/public/PublicSiteRouter.tsx';
 import { evaluateInvitationAcceptResponse } from './lib/authInvitationUi.ts';
 import { evaluateVerificationResponse } from './lib/authVerificationUi.ts';
+import {
+  AUTH_GATEWAY_PATHS,
+  EXPLICIT_PUBLIC_SUBPAGES,
+  normalizePathname,
+  PUBLIC_ROUTE_META,
+  resolvePublicPagePath,
+} from './lib/publicRoutes.ts';
 import { RotateCcw } from 'lucide-react';
 import {
   AuthStatePayload,
@@ -64,6 +72,17 @@ function getInitialUrlTokens() {
 
 export default function App() {
   const [urlTokens, setUrlTokens] = useState(getInitialUrlTokens);
+  const [locationState, setLocationState] = useState(() => ({
+    pathname: normalizePathname(window.location.pathname),
+    search: window.location.search,
+  }));
+  const [publicConfig, setPublicConfig] = useState<{
+    demoModeEnabled: boolean;
+    contactEmailConfigured: boolean;
+  }>({
+    demoModeEnabled: false,
+    contactEmailConfigured: false,
+  });
   const [authState, setAuthState] = useState<AuthStatePayload | null>(null);
   const [demoMode, setDemoMode] = useState(false);
   const [demoSessionId, setDemoSessionId] = useState<string | null>(() => {
@@ -97,6 +116,33 @@ export default function App() {
       window.history.replaceState({}, document.title, window.location.pathname);
     }
     setUrlTokens({ invite: null, verify: null, reset: null });
+    setLocationState({
+      pathname: normalizePathname(window.location.pathname),
+      search: window.location.search,
+    });
+  }, []);
+
+  const navigateTo = useCallback((target: string) => {
+    const url = new URL(target, window.location.origin);
+    const nextPath = normalizePathname(url.pathname);
+    const nextSearch = url.search || '';
+    const fullTarget = `${nextPath}${nextSearch}`;
+    if (window.location.pathname + window.location.search !== fullTarget) {
+      window.history.pushState({}, '', fullTarget);
+    }
+    setLocationState({ pathname: nextPath, search: nextSearch });
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setLocationState({
+        pathname: normalizePathname(window.location.pathname),
+        search: window.location.search,
+      });
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   const apiJson = useCallback(async <T,>(url: string, options?: RequestInit): Promise<T> => {
@@ -174,8 +220,28 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
+      fetch('/api/public/config', { credentials: 'include' })
+        .then(async (res) => {
+          const ct = res.headers.get('content-type') || '';
+          if (!res.ok || !ct.includes('application/json')) return null;
+          return (await res.json()) as {
+            demoModeEnabled?: boolean;
+            contactEmailConfigured?: boolean;
+          };
+        })
+        .then((cfg) => {
+          if (cfg) {
+            setPublicConfig({
+              demoModeEnabled: Boolean(cfg.demoModeEnabled),
+              contactEmailConfigured: Boolean(cfg.contactEmailConfigured),
+            });
+          }
+        })
+        .catch(() => undefined);
+
       const me = await apiJson<AuthStatePayload>('/api/auth/me');
       if (me.demoMode) {
+        setPublicConfig((prev) => ({ ...prev, demoModeEnabled: true }));
         const demo = await apiJson<DemoWorkspaceResponse>('/api/demo-workspace');
         applyDemoResponse(demo);
         return;
@@ -303,6 +369,9 @@ export default function App() {
     setAuthState(payload);
     setActiveSection('dashboard');
     setActiveRfqId(null);
+    if (AUTH_GATEWAY_PATHS.has(locationState.pathname)) {
+      navigateTo('/app');
+    }
     if (!demoMode && payload.verificationEmailSent === false) {
       setActionError(
         'Account created, but we could not send the verification email right now. Use "Resend Verification Email" above once delivery is available.'
@@ -327,6 +396,7 @@ export default function App() {
       csrfToken: null,
       googleAuthEnabled: true,
     });
+    navigateTo('/login');
   };
 
   const handleSwitchOrganization = async (organizationId: string) => {
@@ -538,6 +608,31 @@ export default function App() {
     await refreshAll();
   };
 
+  const hasAuthTokenInUrl = Boolean(urlTokens.invite || urlTokens.verify || urlTokens.reset);
+  const resolvedPublicPage = resolvePublicPagePath(locationState.pathname);
+  const isExplicitSubpage = EXPLICIT_PUBLIC_SUBPAGES.has(locationState.pathname);
+  const isGatewayPath = AUTH_GATEWAY_PATHS.has(locationState.pathname);
+  const isAuthenticatedUser = Boolean(!demoMode && authState?.authenticated && authState.user);
+
+  const shouldShowPublicWebsite =
+    !loading &&
+    !hasAuthTokenInUrl &&
+    (isExplicitSubpage ||
+      (!demoMode && !isGatewayPath && !isAuthenticatedUser && resolvedPublicPage === '/'));
+
+  useEffect(() => {
+    if (shouldShowPublicWebsite && resolvedPublicPage) {
+      const meta = PUBLIC_ROUTE_META[resolvedPublicPage];
+      document.title = meta.title;
+      const descTag = document.querySelector('meta[name="description"]');
+      if (descTag) {
+        descTag.setAttribute('content', meta.description);
+      }
+      return;
+    }
+    document.title = 'NORUS QUOTEFLOW — Pre-PO Quotation Intelligence';
+  }, [resolvedPublicPage, shouldShowPublicWebsite]);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center">
@@ -550,6 +645,21 @@ export default function App() {
     );
   }
 
+  if (shouldShowPublicWebsite && resolvedPublicPage) {
+    const queryTopic = new URLSearchParams(locationState.search).get('topic');
+    return (
+      <PublicSiteRouter
+        pagePath={resolvedPublicPage}
+        queryTopic={queryTopic}
+        demoModeEnabled={demoMode || publicConfig.demoModeEnabled}
+        contactEmailConfigured={publicConfig.contactEmailConfigured}
+        authenticated={isAuthenticatedUser}
+        onNavigate={navigateTo}
+        onOpenWorkspace={() => navigateTo(demoMode ? '/' : '/app')}
+      />
+    );
+  }
+
   if (!demoMode && (!authState?.authenticated || !authState.user)) {
     return (
       <AuthView
@@ -558,6 +668,7 @@ export default function App() {
         initialResetToken={urlTokens.reset}
         onAuthenticated={handleAuthenticated}
         onClearUrlParams={clearUrlParams}
+        onBackToWebsite={() => navigateTo('/')}
       />
     );
   }
@@ -643,6 +754,7 @@ export default function App() {
         pendingApprovalCount={pendingApprovalCount}
         onSwitchOrganization={handleSwitchOrganization}
         onSignOut={demoMode ? undefined : handleSignOut}
+        onOpenPublicSite={() => navigateTo(demoMode ? '/home' : '/pricing')}
         demoMode={demoMode}
       />
 

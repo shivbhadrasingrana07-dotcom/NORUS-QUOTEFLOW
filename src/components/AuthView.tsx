@@ -11,6 +11,7 @@ interface AuthViewProps {
   initialResetToken?: string | null;
   onAuthenticated: (payload: AuthStatePayload) => Promise<void>;
   onClearUrlParams: () => void;
+  onBackToWebsite?: () => void;
 }
 
 type AuthMode = 'login' | 'register' | 'forgot' | 'reset';
@@ -21,6 +22,7 @@ export function AuthView({
   initialResetToken,
   onAuthenticated,
   onClearUrlParams,
+  onBackToWebsite,
 }: AuthViewProps) {
   const [mode, setMode] = useState<AuthMode>(initialResetToken ? 'reset' : 'login');
   const [email, setEmail] = useState('');
@@ -272,13 +274,24 @@ export function AuthView({
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white border border-[#E2E8F0] rounded-xl shadow-sm p-6 sm:p-8 space-y-5">
-        <div className="border-b border-[#E2E8F0] pb-4">
-          <div className="font-display text-lg font-bold tracking-tight text-[#0F172A]">
-            NORUS QUOTEFLOW
+        <div className="border-b border-[#E2E8F0] pb-4 flex items-start justify-between gap-3">
+          <div>
+            <div className="font-display text-lg font-bold tracking-tight text-[#0F172A]">
+              NORUS QUOTEFLOW
+            </div>
+            <p className="text-xs text-[#475569] mt-1">
+              Pre-PO Supplier Quotation Normalization & Commercial Comparison
+            </p>
           </div>
-          <p className="text-xs text-[#475569] mt-1">
-            Pre-PO Supplier Quotation Normalization & Commercial Comparison
-          </p>
+          {onBackToWebsite && (
+            <button
+              type="button"
+              onClick={onBackToWebsite}
+              className="text-xs font-medium text-[#0F4C81] hover:underline shrink-0"
+            >
+              Website
+            </button>
+          )}
         </div>
 
         {pendingSession && (

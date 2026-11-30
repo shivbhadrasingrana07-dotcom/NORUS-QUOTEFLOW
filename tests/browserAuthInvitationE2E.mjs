@@ -288,6 +288,8 @@ async function runAuthInvitationBrowserE2E() {
 
     // 1. Registration with email dispatch failure feedback (AUD-P1-02)
     await page.goto(srv.baseUrl, { waitUntil: 'networkidle' });
+    await page.getByText('Stop comparing supplier quotes across spreadsheets and PDFs.').waitFor({ state: 'visible' });
+    await page.getByRole('button', { name: 'Sign In' }).first().click();
     await page.getByRole('button', { name: 'Create Account' }).click();
     await page.getByPlaceholder('Priya Sharma').fill('Asha Nair');
     await page.getByPlaceholder('Kalyani Fluid Systems Pvt. Ltd.').fill('Primary Procurement Co');

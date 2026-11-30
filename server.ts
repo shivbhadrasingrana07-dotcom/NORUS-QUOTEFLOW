@@ -81,6 +81,12 @@ import {
   verifyHmac,
 } from './server/security.ts';
 import {
+  buildPublicContactEmailMessage,
+  isContactEmailDeliveryConfigured,
+  resolveContactNotificationEmail,
+  validatePublicContactPayload,
+} from './server/publicContact.ts';
+import {
   DEMO_ORGANIZATION_SUMMARY,
   DEMO_USER,
   DemoStoreError,
@@ -114,6 +120,8 @@ export interface AppOptions {
   store?: PgDataStore;
   appUrl?: string;
   rateLimitHmacSecret?: string;
+  contactNotificationEmail?: string;
+  publicContactRateLimitMax?: number;
 }
 
 export const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
@@ -566,6 +574,31 @@ export async function createApp(options: AppOptions = {}) {
     keyFn: (req) => getClientIp(req),
   });
 
+  const publicContactRateLimiter = createMultiKeyRateLimitMiddleware({
+    store: rateLimitStore,
+    rules: [
+      {
+        namespace: 'public:ip:contact',
+        limit: options.publicContactRateLimitMax ?? 8,
+        windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+        keyFn: (req) => getClientIp(req),
+      },
+      {
+        namespace: 'public:ip-email:contact',
+        limit: Math.min(4, options.publicContactRateLimitMax ?? 4),
+        windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+        keyFn: (req) => {
+          const email = normalizeEmailForRateLimit(
+            (req.body as { businessEmail?: unknown } | undefined)?.businessEmail
+          );
+          return email
+            ? hashScopedEmailRateLimitIdentity(email, getClientIp(req), rateLimitHmacSecret)
+            : null;
+        },
+      },
+    ],
+  });
+
   const extractRateLimiter = createRateLimitMiddleware({
     store: rateLimitStore,
     namespace: 'extract',
@@ -740,6 +773,129 @@ export async function createApp(options: AppOptions = {}) {
     res.status(410).json({
       error:
         'Demo persona switching has been disabled. Sign in with an authenticated organization account.',
+    });
+  });
+
+  // ==================== PUBLIC WEBSITE CONFIG & LEAD CAPTURE ====================
+
+  const resolvedContactEnv =
+    options.contactNotificationEmail !== undefined
+      ? { ...process.env, CONTACT_NOTIFICATION_EMAIL: options.contactNotificationEmail }
+      : process.env;
+
+  app.get('/api/public/config', (_req, res) => {
+    const emailStatus = emailProvider.getStatus();
+    res.json({
+      demoModeEnabled,
+      contactEmailConfigured: isContactEmailDeliveryConfigured(emailProvider, resolvedContactEnv),
+      emailProviderMode: emailStatus.mode,
+      googleAuthEnabled: isGoogleAuthConfigured(),
+    });
+  });
+
+  app.post('/api/public/contact', publicContactRateLimiter, async (req, res) => {
+    const validation = validatePublicContactPayload(req.body);
+    if (!validation.ok || !validation.data) {
+      if (validation.spamTriggered) {
+        logEvent('warn', 'public_contact_honeypot_blocked', {
+          requestId: req.requestId,
+        });
+      }
+      return res.status(400).json({
+        error: validation.error || 'Invalid contact inquiry.',
+        requestId: req.requestId,
+      });
+    }
+
+    const inquiry = validation.data;
+    const requestId = req.requestId || crypto.randomUUID();
+    const submittedAtIso = new Date().toISOString();
+    const emailStatus = emailProvider.getStatus();
+    const recipient = resolveContactNotificationEmail(resolvedContactEnv);
+
+    if (
+      emailStatus.mode === 'resend' &&
+      emailStatus.configured &&
+      emailStatus.senderValid &&
+      recipient
+    ) {
+      const msg = buildPublicContactEmailMessage({
+        recipient,
+        requestId,
+        submittedAtIso,
+        data: inquiry,
+      });
+      try {
+        await emailProvider.send(msg);
+        logEvent('info', 'public_contact_inquiry_submitted', {
+          requestId,
+          inquiryType: inquiry.inquiryType,
+          country: inquiry.country,
+          hasMessage: inquiry.message.length > 0,
+          providerMode: emailStatus.mode,
+          deliveryStatus: 'sent',
+        });
+        return res.status(201).json({
+          ok: true,
+          requestId,
+          inquiryType: inquiry.inquiryType,
+          deliveredByEmail: true,
+          deliveryStatus: 'sent',
+          message:
+            'Thank you. Your inquiry has been received and forwarded to our team via configured outbound email.',
+        });
+      } catch (err) {
+        logEvent('error', 'public_contact_email_failed', {
+          requestId,
+          inquiryType: inquiry.inquiryType,
+          country: inquiry.country,
+          providerMode: emailStatus.mode,
+          error: redactSensitiveText(err instanceof Error ? err.message : 'Email delivery failed'),
+        });
+        return res.status(502).json({
+          error:
+            'We validated your inquiry, but outbound email delivery failed right now. Please retry shortly.',
+          deliveryStatus: 'delivery_failed',
+          deliveredByEmail: false,
+          requestId,
+        });
+      }
+    }
+
+    if (emailStatus.mode === 'dev_outbox' && process.env.NODE_ENV !== 'production') {
+      const devRecipient = recipient || 'dev-inquiries@norus.local';
+      const devMsg = buildPublicContactEmailMessage({
+        recipient: devRecipient,
+        requestId,
+        submittedAtIso,
+        data: inquiry,
+      });
+      await emailProvider.send({
+        ...devMsg,
+        subject: `[NORUS QUOTEFLOW] Public Inquiry (${inquiry.inquiryType})`,
+      });
+    }
+
+    const deliveryStatus =
+      emailStatus.mode === 'dev_outbox' ? 'dev_outbox_not_sent' : 'recipient_not_configured';
+
+    logEvent('info', 'public_contact_inquiry_submitted', {
+      requestId,
+      inquiryType: inquiry.inquiryType,
+      country: inquiry.country,
+      hasMessage: inquiry.message.length > 0,
+      providerMode: emailStatus.mode,
+      deliveryStatus,
+    });
+
+    return res.status(202).json({
+      ok: true,
+      requestId,
+      inquiryType: inquiry.inquiryType,
+      deliveredByEmail: false,
+      deliveryStatus,
+      message:
+        'Your inquiry passed validation and was recorded in this environment, but live outbound email delivery is not configured here. No external email was sent.',
     });
   });
 
@@ -2171,6 +2327,10 @@ export async function createApp(options: AppOptions = {}) {
     } catch (err) {
       next(err);
     }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (enableVite) {
