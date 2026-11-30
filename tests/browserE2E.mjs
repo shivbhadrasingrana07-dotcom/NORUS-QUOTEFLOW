@@ -13,6 +13,20 @@ async function loadChromium() {
     }
     return pw.chromium;
   } catch (err) {
+    const fallbackPaths = [
+      process.env.PLAYWRIGHT_MODULE_PATH,
+      '/usr/local/share/bun-global/node_modules/playwright/index.mjs',
+    ].filter(Boolean);
+    for (const candidate of fallbackPaths) {
+      try {
+        if (fs.existsSync(candidate)) {
+          const pw = await import(candidate);
+          if (pw?.chromium) return pw.chromium;
+        }
+      } catch {
+        // Continue checking fallback candidates
+      }
+    }
     console.error(
       'Playwright is required to run tests/browserE2E.mjs. Install Playwright + Chromium (e.g. `npm install --no-save playwright && npx playwright install chromium`).'
     );
@@ -37,11 +51,23 @@ async function runBrowserE2E() {
 
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
-        consoleErrors.push(msg.text());
+        const text = msg.text();
+        if (
+          text.includes('[vite] failed to connect to websocket') ||
+          /^WebSocket connection to 'wss?:\/\/[^']+' failed:/.test(text)
+        ) {
+          return;
+        }
+        consoleErrors.push(text);
       }
     });
     page.on('pageerror', (err) => {
-      pageErrors.push(err instanceof Error ? err.message : String(err));
+      const text = err instanceof Error ? err.message : String(err);
+      // Vite 8 in middlewareMode with DISABLE_HMR=true emits 'WebSocket closed without opened.'
+      if (text === 'WebSocket closed without opened.') {
+        return;
+      }
+      pageErrors.push(text);
     });
 
     // 1. Open app root directly in DEMO_MODE without authentication prompts
