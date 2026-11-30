@@ -27,6 +27,7 @@
 | `S3_SECRET_ACCESS_KEY` | If `STORAGE_PROVIDER=s3` | *(unset)* | S3 secret access key |
 | `RESEND_API_KEY` | **Yes in prod** | `DevOutbox` (dev/test only) | Enables `ResendEmailProvider` for verification, reset, and invite emails; **`NODE_ENV=production` fails closed** if missing/placeholder, while dev/test uses `DevOutboxEmailProvider` |
 | `EMAIL_FROM` | If `RESEND_API_KEY` set | `NORUS QUOTEFLOW <noreply@norus.local>` | Verified sender address (`Name <user@domain>` or `user@domain`); validated on startup |
+| `CONTACT_NOTIFICATION_EMAIL` | Recommended (commercial site) | *(unset)* | Recipient inbox for `POST /api/public/contact` commercial inquiries when Resend is active (`@example.com`/`.local` placeholders are rejected) |
 | `APP_URL` | **Yes in prod** | *(runtime-injected)* | Public HTTPS base URL used for email links and CORS origin allowlist |
 | `ALLOWED_ORIGINS` | No | *(unset)* | Comma-separated extra allowed browser origins for `/api/*` |
 | `MAINTENANCE_INTERVAL_MINUTES` | No | `360` | Background interval in minutes (`0` disables in-process timer if using external Cloud Scheduler) |
@@ -138,7 +139,7 @@
 | `CSP_MODE=enforce` | `NOT CONFIGURED` | `CSP_MODE` unset (defaults to `report-only` in `NODE_ENV=production`) |
 | `ERROR_WEBHOOK_URL` & monitoring | `NOT CONFIGURED` | `ERROR_WEBHOOK_URL` unset; external Cloud Monitoring uptime alerts unverified |
 | Staging Gemini schema validation | `BLOCKED` / `NOT CONFIGURED` | Shell `GEMINI_API_KEY` & `RUN_LIVE_GEMINI_TESTS` unset (`1` live test skipped locally) |
-| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` | Route implemented (`server.ts:517`); intentionally not probed against live Cloud SQL in read-only audit |
+| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` | Route implemented (`server.ts:762`); intentionally not probed against live Cloud SQL in read-only audit |
 
 ## Organization Usage Quota Policy (`server/usagePolicy.ts` — Task 017)
 
