@@ -3,16 +3,20 @@ import { AuthView } from './components/AuthView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { OrganizationView } from './components/OrganizationView.tsx';
 import { RfqCreateModal } from './components/RfqCreateModal.tsx';
+import { RfqEditPayload } from './components/RfqEditModal.tsx';
 import { RfqTab, RfqWorkspace } from './components/RfqWorkspace.tsx';
 import {
+  CatalogItemPayload,
   ItemsView,
   ReportsView,
   RfqsListView,
   SettingsView,
+  SupplierPayload,
   SuppliersView,
 } from './components/SecondaryViews.tsx';
 import { NavSection, Sidebar } from './components/Sidebar.tsx';
 import { PublicSiteRouter } from './components/public/PublicSiteRouter.tsx';
+import { ApiRequestError } from './lib/apiError.ts';
 import { evaluateInvitationAcceptResponse } from './lib/authInvitationUi.ts';
 import { evaluateVerificationResponse } from './lib/authVerificationUi.ts';
 import {
@@ -29,6 +33,7 @@ import {
   AuthUser,
   OrganizationSettings,
   OrganizationSummary,
+  OrganizationUsageSummary,
   Quotation,
   QuotationLine,
   WorkspaceState,
@@ -96,6 +101,9 @@ export default function App() {
   const csrfTokenRef = useRef<string | null>(null);
 
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
+  const [usageSummary, setUsageSummary] = useState<OrganizationUsageSummary | null>(null);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -167,7 +175,11 @@ export default function App() {
       headers,
       credentials: 'include',
     });
-    const data = await res.json();
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      code?: string;
+      quota?: unknown;
+    };
     if (res.status === 401 && !url.startsWith('/api/demo-workspace')) {
       csrfTokenRef.current = null;
       setAuthState({
@@ -180,13 +192,41 @@ export default function App() {
         demoMode: false,
       });
       setWorkspace(null);
-      throw new Error(data.error || 'Session expired. Please sign in again.');
+      setUsageSummary(null);
+      throw new ApiRequestError(
+        data.error || 'Session expired. Please sign in again.',
+        401,
+        data.code,
+        data.quota
+      );
     }
     if (!res.ok) {
-      throw new Error(data.error || `Request failed (${res.status})`);
+      throw new ApiRequestError(
+        data.error || `Request failed (${res.status})`,
+        res.status,
+        data.code,
+        data.quota
+      );
     }
     return data as T;
   }, []);
+
+  const fetchUsageSummary = useCallback(async () => {
+    setUsageLoading(true);
+    setUsageError(null);
+    try {
+      const summary = await apiJson<OrganizationUsageSummary>('/api/organization/usage');
+      if (!summary || !summary.extractions || !summary.storage || !summary.tokens) {
+        throw new Error('Unable to load organization usage summary.');
+      }
+      setUsageSummary(summary);
+    } catch (err) {
+      setUsageSummary(null);
+      setUsageError(err instanceof Error ? err.message : 'Unable to load organization usage.');
+    } finally {
+      setUsageLoading(false);
+    }
+  }, [apiJson]);
 
   const applyDemoResponse = useCallback((demo: DemoWorkspaceResponse) => {
     demoSessionIdRef.current = demo.demoSessionId;
@@ -242,6 +282,9 @@ export default function App() {
       const me = await apiJson<AuthStatePayload>('/api/auth/me');
       if (me.demoMode) {
         setPublicConfig((prev) => ({ ...prev, demoModeEnabled: true }));
+        setUsageSummary(null);
+        setUsageError(null);
+        setUsageLoading(false);
         const demo = await apiJson<DemoWorkspaceResponse>('/api/demo-workspace');
         applyDemoResponse(demo);
         return;
@@ -253,6 +296,8 @@ export default function App() {
 
       if (!me.authenticated) {
         setWorkspace(null);
+        setUsageSummary(null);
+        setUsageError(null);
         setLoadError(null);
         return;
       }
@@ -349,8 +394,11 @@ export default function App() {
       if (me.activeOrganization) {
         const ws = await apiJson<WorkspaceState>('/api/workspace');
         setWorkspace(ws);
+        void fetchUsageSummary();
       } else {
         setWorkspace(null);
+        setUsageSummary(null);
+        setUsageError(null);
       }
       setLoadError(null);
     } catch (err) {
@@ -358,7 +406,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [apiJson, applyDemoResponse, clearUrlParams, urlTokens.invite, urlTokens.verify]);
+  }, [apiJson, applyDemoResponse, clearUrlParams, fetchUsageSummary, urlTokens.invite, urlTokens.verify]);
 
   useEffect(() => {
     refreshAll();
@@ -388,6 +436,8 @@ export default function App() {
     }
     csrfTokenRef.current = null;
     setWorkspace(null);
+    setUsageSummary(null);
+    setUsageError(null);
     setAuthState({
       authenticated: false,
       user: null,
@@ -501,20 +551,73 @@ export default function App() {
     handleOpenRfq(created.id, 'upload');
   };
 
-  const handleAddSupplier = async (payload: {
-    name: string;
-    taxId: string;
-    city: string;
-    contactName: string;
-    email: string;
-    phoneWhatsapp: string;
-    defaultPaymentTerms: string;
-    categories: string[];
-  }) => {
+  const handleUpdateRfq = async (rfqId: string, patch: RfqEditPayload) => {
+    await apiJson(`${apiPrefix}/rfqs/${rfqId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    await refreshAll();
+  };
+
+  const handleDeleteRfq = async (rfqId: string) => {
+    await apiJson(`${apiPrefix}/rfqs/${rfqId}`, {
+      method: 'DELETE',
+    });
+    setActiveRfqId(null);
+    setSelectedQuoteId(null);
+    await refreshAll();
+  };
+
+  const handleAddSupplier = async (payload: SupplierPayload) => {
     await apiJson(`${apiPrefix}/suppliers`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+    });
+    await refreshAll();
+  };
+
+  const handleUpdateSupplier = async (
+    supplierId: string,
+    patch: Partial<SupplierPayload> & { isActive?: boolean }
+  ) => {
+    await apiJson(`${apiPrefix}/suppliers/${supplierId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    await refreshAll();
+  };
+
+  const handleDeleteSupplier = async (supplierId: string) => {
+    await apiJson(`${apiPrefix}/suppliers/${supplierId}`, {
+      method: 'DELETE',
+    });
+    await refreshAll();
+  };
+
+  const handleCreateItem = async (payload: CatalogItemPayload) => {
+    await apiJson(`${apiPrefix}/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    await refreshAll();
+  };
+
+  const handleUpdateItem = async (itemId: string, patch: Partial<CatalogItemPayload>) => {
+    await apiJson(`${apiPrefix}/items/${itemId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    await refreshAll();
+  };
+
+  const handleDeleteItem = async (itemId: string) => {
+    await apiJson(`${apiPrefix}/items/${itemId}`, {
+      method: 'DELETE',
     });
     await refreshAll();
   };
@@ -837,6 +940,8 @@ export default function App() {
               onLoadSample={handleLoadSample}
               loadingSample={loadingSample}
               demoMode={demoMode}
+              usageSummary={usageSummary}
+              onOpenUsage={() => setActiveSection('organization')}
             />
           )}
 
@@ -871,6 +976,9 @@ export default function App() {
                   : undefined
               }
               resendingVerification={resendingVerification}
+              usageSummary={usageSummary}
+              onUpdateRfq={handleUpdateRfq}
+              onDeleteRfq={handleDeleteRfq}
             />
           )}
 
@@ -892,11 +1000,23 @@ export default function App() {
               quotations={workspace.quotations}
               awards={workspace.awards}
               onAddSupplier={handleAddSupplier}
+              onUpdateSupplier={handleUpdateSupplier}
+              onDeleteSupplier={handleDeleteSupplier}
+              userRole={workspace.settings.activeUserRole}
+              demoMode={demoMode}
             />
           )}
 
           {activeSection === 'items' && (
-            <ItemsView items={workspace.items} suppliers={workspace.suppliers} />
+            <ItemsView
+              items={workspace.items}
+              suppliers={workspace.suppliers}
+              onCreateItem={handleCreateItem}
+              onUpdateItem={handleUpdateItem}
+              onDeleteItem={handleDeleteItem}
+              userRole={workspace.settings.activeUserRole}
+              demoMode={demoMode}
+            />
           )}
 
           {activeSection === 'reports' && (
@@ -905,6 +1025,10 @@ export default function App() {
               rfqs={workspace.rfqs}
               auditLogs={workspace.auditLogs}
               onOpenRfq={(rfqId) => handleOpenRfq(rfqId, 'approval')}
+              demoMode={demoMode}
+              demoSessionId={demoSessionId}
+              onApiJson={apiJson}
+              refreshKey={`${workspace.auditLogs.length}:${workspace.auditLogs[0]?.id || ''}`}
             />
           )}
 
@@ -915,6 +1039,10 @@ export default function App() {
               organizations={authState.organizations}
               onApiJson={apiJson}
               onRefreshAuthAndWorkspace={refreshAll}
+              usageSummary={usageSummary}
+              usageLoading={usageLoading}
+              usageError={usageError}
+              onRetryUsage={() => void fetchUsageSummary()}
             />
           )}
 

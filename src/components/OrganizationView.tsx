@@ -14,11 +14,13 @@ import type {
   OrganizationInvitation,
   OrganizationMember,
   OrganizationSummary,
+  OrganizationUsageSummary,
   SessionInfo,
   TaxRegime,
   UserRole,
 } from '../types.ts';
 import { formatDateShort } from '../lib/format.ts';
+import { UsageQuotaPanel } from './UsageQuotaPanel.tsx';
 
 interface OrganizationViewProps {
   user: AuthUser;
@@ -26,6 +28,10 @@ interface OrganizationViewProps {
   organizations: OrganizationSummary[];
   onApiJson: <T>(url: string, options?: RequestInit) => Promise<T>;
   onRefreshAuthAndWorkspace: () => Promise<void>;
+  usageSummary?: OrganizationUsageSummary | null;
+  usageLoading?: boolean;
+  usageError?: string | null;
+  onRetryUsage?: () => void;
 }
 
 export function OrganizationView({
@@ -34,6 +40,10 @@ export function OrganizationView({
   organizations,
   onApiJson,
   onRefreshAuthAndWorkspace,
+  usageSummary = null,
+  usageLoading = false,
+  usageError = null,
+  onRetryUsage,
 }: OrganizationViewProps) {
   const [members, setMembers] = useState<OrganizationMember[]>([]);
   const [invitations, setInvitations] = useState<OrganizationInvitation[]>([]);
@@ -381,6 +391,16 @@ export function OrganizationView({
           })}
         </div>
       </div>
+
+      {/* Plan Usage, Quotas & Token Telemetry */}
+      {activeOrganization && (
+        <UsageQuotaPanel
+          usage={usageSummary}
+          loading={usageLoading}
+          error={usageError}
+          onRetry={onRetryUsage || (() => {})}
+        />
+      )}
 
       {/* Team Members & Invitations */}
       {activeOrganization && (

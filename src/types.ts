@@ -156,6 +156,8 @@ export interface Supplier {
   phoneWhatsapp: string;
   defaultPaymentTerms: string;
   categories: string[];
+  isActive?: boolean;
+  archivedAt?: string | null;
   createdAt: string;
 }
 
@@ -323,6 +325,7 @@ export interface AuditLogEntry {
     | 'quotation_line'
     | 'award'
     | 'supplier'
+    | 'catalog_item'
     | 'settings'
     | 'auth'
     | 'membership'
@@ -331,6 +334,14 @@ export interface AuditLogEntry {
   action: string;
   detail: string;
   createdAt: string;
+}
+
+export interface AuditLogPageResponse {
+  entries: AuditLogEntry[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  totalMatching: number;
+  limit: number;
 }
 
 export interface WorkspaceState {

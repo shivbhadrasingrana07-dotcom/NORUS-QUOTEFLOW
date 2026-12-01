@@ -955,6 +955,7 @@ test(
     orphanGraceMs: 60 * 60 * 1000,
   });
 
+  assert.notEqual(summary1.skippedBecauseLocked, true);
   assert.equal(summary1.errors.length, 0);
   assert.ok(summary1.deletedSessions >= 2);
   assert.ok(summary1.expiredPendingInvitations >= 1);

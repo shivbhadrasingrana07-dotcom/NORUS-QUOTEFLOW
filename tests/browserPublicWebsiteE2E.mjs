@@ -92,9 +92,17 @@ async function runPublicWebsiteBrowserE2E() {
       pageErrors.push(err instanceof Error ? err.message : String(err));
     });
 
-    // 1. Public Landing Page at /
+    // 1. Public Landing Page at / (desktop horizontal overflow check)
     await page.goto(prodLikeSrv.baseUrl, { waitUntil: 'networkidle' });
     await page.getByText('Stop comparing supplier quotes across spreadsheets and PDFs.').waitFor({ state: 'visible' });
+    const desktopHomeOverflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    assert.ok(
+      desktopHomeOverflow.scrollWidth <= desktopHomeOverflow.innerWidth,
+      `Desktop / overflow: ${desktopHomeOverflow.scrollWidth} > ${desktopHomeOverflow.innerWidth}`
+    );
 
     // 2. Product & Features pages
     await page.locator('header nav').getByRole('link', { name: 'Product' }).click();
@@ -109,6 +117,14 @@ async function runPublicWebsiteBrowserE2E() {
     await page.getByText('₹2,999').waitFor({ state: 'visible' });
     await page.getByText('₹7,999').waitFor({ state: 'visible' });
     await page.getByText('₹18,999').waitFor({ state: 'visible' });
+    const desktopPricingOverflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    assert.ok(
+      desktopPricingOverflow.scrollWidth <= desktopPricingOverflow.innerWidth,
+      `Desktop /pricing overflow: ${desktopPricingOverflow.scrollWidth} > ${desktopPricingOverflow.innerWidth}`
+    );
 
     // 4. Demo page (non-demo mode shows Request Guided Demo)
     await page.locator('header nav').getByRole('link', { name: 'Demo' }).click();
@@ -139,8 +155,19 @@ async function runPublicWebsiteBrowserE2E() {
       await page.getByText(/REVIEW DRAFT — NOT FINAL LEGAL ADVICE/i).waitFor({ state: 'visible' });
     }
 
-    // 7. Mobile viewport sanity check (390px width, no crash, menu works)
+    // 7. Mobile viewport sanity check (390px width, no horizontal overflow, menu works)
     await page.setViewportSize({ width: 390, height: 844 });
+    for (const route of ['/', '/pricing', '/contact']) {
+      await page.goto(`${prodLikeSrv.baseUrl}${route}`, { waitUntil: 'networkidle' });
+      const mobileOverflow = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      assert.ok(
+        mobileOverflow.scrollWidth <= mobileOverflow.innerWidth,
+        `Mobile ${route} overflow: ${mobileOverflow.scrollWidth} > ${mobileOverflow.innerWidth}`
+      );
+    }
     await page.goto(`${prodLikeSrv.baseUrl}/`, { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'Open navigation menu' }).click();
     await page.getByRole('link', { name: 'Pricing' }).first().waitFor({ state: 'visible' });

@@ -6,9 +6,10 @@ import {
   FilePlus2,
   Sparkles,
 } from 'lucide-react';
-import { AwardDecision, Quotation, Rfq, Supplier } from '../types.ts';
-import { formatDateShort, formatMoney, rfqStatusLabel } from '../lib/format.ts';
+import { AwardDecision, OrganizationUsageSummary, Quotation, Rfq, Supplier } from '../types.ts';
+import { formatBytesDisplay, formatDateShort, formatMoney, formatUtcDateTime, rfqStatusLabel } from '../lib/format.ts';
 import { computeEvaluatedSavings, rankQuotations } from '../lib/ranking.ts';
+import { computeUsageThresholds } from './UsageQuotaPanel.tsx';
 
 interface DashboardViewProps {
   rfqs: Rfq[];
@@ -21,6 +22,8 @@ interface DashboardViewProps {
   onLoadSample: () => Promise<void>;
   loadingSample: boolean;
   demoMode?: boolean;
+  usageSummary?: OrganizationUsageSummary | null;
+  onOpenUsage?: () => void;
 }
 
 export function DashboardView({
@@ -34,7 +37,10 @@ export function DashboardView({
   onLoadSample,
   loadingSample,
   demoMode = false,
+  usageSummary = null,
+  onOpenUsage,
 }: DashboardViewProps) {
+  const usageThresholds = !demoMode ? computeUsageThresholds(usageSummary) : null;
   const activeRfqs = rfqs.filter((r) => r.status !== 'closed' && r.status !== 'awarded');
   const quotesPendingReview = quotations.filter((q) => !q.isVerified);
   const pendingApprovals = awards.filter((a) => a.approvalStatus === 'pending');
@@ -122,6 +128,64 @@ export function DashboardView({
               1. Open <span className="font-mono text-[#0F4C81] font-medium">DEMO-RFQ-2026-101</span> below · 2. Fix Vanguard&apos;s math mismatch in Extraction Review · 3. Compare Landed Cost &amp; Split Award · 4. Approve &amp; export Comparative Statement Excel/PDF. Authenticated workspaces extract live supplier PDFs/images via Gemini AI.
             </div>
           </div>
+        </div>
+      )}
+
+      {!demoMode && usageSummary && usageThresholds && (usageThresholds.anyExhausted || usageThresholds.anyWarning) && (
+        <div
+          data-testid="dashboard-quota-banner"
+          className={`rounded-lg border px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+            usageThresholds.anyExhausted
+              ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+              : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+          }`}
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold">
+                {usageThresholds.anyExhausted
+                  ? 'Workspace quota limit reached (0 remaining): '
+                  : 'Workspace quota approaching limit (>=80% used): '}
+              </span>
+              <span>
+                {usageThresholds.extractionsExhausted && (
+                  <>
+                    Monthly AI extractions exhausted until{' '}
+                    <span className="font-mono">{formatUtcDateTime(usageSummary.resetAt)}</span>.{' '}
+                  </>
+                )}
+                {!usageThresholds.extractionsExhausted && usageThresholds.extractionsWarning && (
+                  <>
+                    Extractions at {usageThresholds.extractionPct}% (
+                    <span className="font-mono tabular-nums">{usageSummary.extractions.remaining}</span>{' '}
+                    remaining).{' '}
+                  </>
+                )}
+                {usageThresholds.storageExhausted && (
+                  <>Document storage is full. </>
+                )}
+                {!usageThresholds.storageExhausted && usageThresholds.storageWarning && (
+                  <>
+                    Storage at {usageThresholds.storagePct}% (
+                    <span className="font-mono tabular-nums">
+                      {formatBytesDisplay(usageSummary.storage.remainingBytes)}
+                    </span>{' '}
+                    remaining).
+                  </>
+                )}
+              </span>
+            </div>
+          </div>
+          {onOpenUsage && (
+            <button
+              type="button"
+              onClick={onOpenUsage}
+              className="px-3 py-1.5 bg-white border border-[#E2E8F0] text-[#0F172A] font-medium rounded-md hover:bg-[#F8FAFC] shrink-0 self-start sm:self-center"
+            >
+              View Usage &amp; Quotas
+            </button>
+          )}
         </div>
       )}
 

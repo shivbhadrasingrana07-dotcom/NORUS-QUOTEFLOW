@@ -1413,6 +1413,7 @@ test(
         storageProvider: srv.storageProvider,
         lockPool: pool,
       });
+      assert.notEqual(maint.skippedBecauseLocked, true);
       assert.ok((maint.processedDeletionOutbox ?? 0) >= 1);
 
       const [afterMaint] = await db

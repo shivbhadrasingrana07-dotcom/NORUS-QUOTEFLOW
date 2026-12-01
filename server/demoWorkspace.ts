@@ -4,6 +4,7 @@ import autoTable from 'jspdf-autotable';
 import writeXlsxFile from 'write-excel-file/node';
 import type {
   AuditLogEntry,
+  AuditLogPageResponse,
   AwardAllocation,
   AwardDecision,
   AuthUser,
@@ -25,6 +26,7 @@ import {
 } from './geminiExtractor.ts';
 import { recomputeQuotation } from './normalization.ts';
 import { AwardValidationError, validateAwardSubmission } from '../src/lib/awardValidation.ts';
+import { decodeAuditCursor, encodeAuditCursor, StoreError } from './pgStore.ts';
 
 export const DEMO_ORGANIZATION_ID = 'demo-org-synthetic';
 
@@ -83,6 +85,7 @@ interface DemoSessionState {
   workspace: WorkspaceState;
   documents: Map<string, DemoStoredDocument>;
   rfqSeq: number;
+  auditSeq: number;
   lastAccessedAt: number;
 }
 
@@ -1177,6 +1180,8 @@ function createInitialDemoWorkspaceAndDocs(): {
         phoneWhatsapp: '+91 90000 10001',
         defaultPaymentTerms: 'Net 30 Days',
         categories: ['Process Valves', 'CNC Machining', 'Hardware'],
+        isActive: true,
+        archivedAt: null,
         createdAt: '2026-05-10T10:00:00.000Z',
       },
       {
@@ -1189,6 +1194,8 @@ function createInitialDemoWorkspaceAndDocs(): {
         phoneWhatsapp: '+91 90000 10002',
         defaultPaymentTerms: '30% Advance',
         categories: ['Stud Bolts', 'SS Fasteners', 'Gaskets'],
+        isActive: true,
+        archivedAt: null,
         createdAt: '2026-06-14T10:00:00.000Z',
       },
       {
@@ -1201,6 +1208,8 @@ function createInitialDemoWorkspaceAndDocs(): {
         phoneWhatsapp: '+91 90000 10003',
         defaultPaymentTerms: 'Net 45 Days',
         categories: ['Ball Valves', 'Instrumentation', 'Gauges'],
+        isActive: true,
+        archivedAt: null,
         createdAt: '2026-07-02T10:00:00.000Z',
       },
       {
@@ -1213,6 +1222,8 @@ function createInitialDemoWorkspaceAndDocs(): {
         phoneWhatsapp: '+91 90000 10004',
         defaultPaymentTerms: 'Net 30 Days',
         categories: ['PTFE Gaskets', 'Seals', 'Pressure Gauges'],
+        isActive: true,
+        archivedAt: null,
         createdAt: '2026-08-01T10:00:00.000Z',
       },
     ],
@@ -1540,6 +1551,7 @@ export class DemoWorkspaceStore {
       workspace,
       documents: docMap,
       rfqSeq: 102,
+      auditSeq: 10,
       lastAccessedAt: Date.now(),
     };
     this.sessions.set(id, created);
@@ -1578,11 +1590,15 @@ export class DemoWorkspaceStore {
     session: DemoSessionState,
     entry: Omit<AuditLogEntry, 'id' | 'createdAt'>
   ) {
+    session.auditSeq += 1;
     session.workspace.auditLogs.unshift({
-      id: `demo-aud-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id: `demo-aud-${String(session.auditSeq).padStart(6, '0')}-${crypto.randomBytes(2).toString('hex')}`,
       createdAt: new Date().toISOString(),
       ...entry,
     });
+    session.workspace.auditLogs.sort(
+      (a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)
+    );
   }
 
   updateSettings(
@@ -1662,7 +1678,11 @@ export class DemoWorkspaceStore {
         ? input.currency
         : session.workspace.settings.defaultCurrency;
 
-    const supplierIds = new Set(session.workspace.suppliers.map((s) => s.id));
+    const supplierIds = new Set(
+      session.workspace.suppliers
+        .filter((s) => s.isActive !== false)
+        .map((s) => s.id)
+    );
     const invitedSupplierIds = Array.isArray(input.invitedSupplierIds)
       ? input.invitedSupplierIds.filter((id): id is string => typeof id === 'string' && supplierIds.has(id))
       : [];
@@ -1788,6 +1808,258 @@ export class DemoWorkspaceStore {
     };
   }
 
+  getRfqById(sessionId: string, rfqId: string): Rfq {
+    const session = this.getOrCreateSession(sessionId);
+    const rfq = session.workspace.rfqs.find((r) => r.id === rfqId);
+    if (!rfq) {
+      throw new DemoStoreError('Demo RFQ not found.', 404);
+    }
+    return structuredClone(rfq);
+  }
+
+  updateRfq(
+    sessionId: string,
+    rfqId: string,
+    patch: {
+      title?: unknown;
+      currency?: unknown;
+      incoterms?: unknown;
+      deliveryLocation?: unknown;
+      deadlineDate?: unknown;
+      status?: unknown;
+      invitedSupplierIds?: unknown;
+      items?: unknown;
+    }
+  ): Rfq {
+    const session = this.getOrCreateSession(sessionId);
+    const rfqIdx = session.workspace.rfqs.findIndex((r) => r.id === rfqId);
+    if (rfqIdx === -1) {
+      throw new DemoStoreError('Demo RFQ not found.', 404);
+    }
+    const existing = session.workspace.rfqs[rfqIdx];
+
+    if (patch.title !== undefined && (typeof patch.title !== 'string' || !patch.title.trim())) {
+      throw new DemoStoreError('RFQ title cannot be empty.', 400);
+    }
+    if (
+      patch.currency !== undefined &&
+      patch.currency !== 'INR' &&
+      patch.currency !== 'USD' &&
+      patch.currency !== 'GBP' &&
+      patch.currency !== 'EUR'
+    ) {
+      throw new DemoStoreError('Unsupported RFQ currency.', 400);
+    }
+    if (patch.status !== undefined) {
+      const s = String(patch.status);
+      if (s === 'pending_approval' || s === 'approved' || s === 'awarded') {
+        throw new DemoStoreError(
+          `Status "${s}" is managed by the award approval workflow and cannot be set manually.`,
+          400
+        );
+      }
+      if (s !== 'draft' && s !== 'collecting' && s !== 'in_review' && s !== 'closed') {
+        throw new DemoStoreError('Unsupported RFQ status.', 400);
+      }
+    }
+    if (patch.items !== undefined) {
+      if (!Array.isArray(patch.items) || patch.items.length === 0) {
+        throw new DemoStoreError('RFQ must include at least one BOM line item.', 400);
+      }
+      for (const it of patch.items as Array<Record<string, unknown>>) {
+        if (!it || typeof it.description !== 'string' || !it.description.trim()) {
+          throw new DemoStoreError('Every RFQ item needs a description.', 400);
+        }
+        const q = Number(it.quantity);
+        if (!Number.isFinite(q) || q <= 0) {
+          throw new DemoStoreError(`Item "${it.description}" must have quantity > 0.`, 400);
+        }
+        if (
+          it.targetUnitPrice !== null &&
+          it.targetUnitPrice !== undefined &&
+          it.targetUnitPrice !== ''
+        ) {
+          const tp = Number(it.targetUnitPrice);
+          if (!Number.isFinite(tp) || tp < 0) {
+            throw new DemoStoreError('Target unit price cannot be negative.', 400);
+          }
+        }
+      }
+    }
+
+    const existingQuotes = session.workspace.quotations.filter((q) => q.rfqId === existing.id);
+    const existingAwards = session.workspace.awards.filter((a) => a.rfqId === existing.id);
+    const hasPendingAward = existingAwards.some((a) => a.approvalStatus === 'pending');
+    const hasApprovedAward = existingAwards.some((a) => a.approvalStatus === 'approved');
+
+    if (hasPendingAward) {
+      throw new DemoStoreError(
+        'Cannot edit an RFQ while an award recommendation is pending approval. Withdraw the pending award first.',
+        409
+      );
+    }
+
+    const hasNonStatusEdits =
+      patch.title !== undefined ||
+      patch.currency !== undefined ||
+      patch.incoterms !== undefined ||
+      patch.deliveryLocation !== undefined ||
+      patch.deadlineDate !== undefined ||
+      patch.invitedSupplierIds !== undefined ||
+      patch.items !== undefined;
+
+    if (hasApprovedAward) {
+      const isClosingOnly =
+        !hasNonStatusEdits &&
+        patch.status === 'closed' &&
+        (existing.status === 'awarded' || existing.status === 'closed');
+      if (!isClosingOnly) {
+        throw new DemoStoreError(
+          'Cannot modify an RFQ with an approved award decision. Only closing an awarded RFQ is permitted.',
+          409
+        );
+      }
+    }
+
+    if (existingQuotes.length > 0) {
+      if (patch.currency !== undefined && String(patch.currency) !== existing.currency) {
+        throw new DemoStoreError(
+          'Cannot change RFQ currency after supplier quotations have been uploaded.',
+          409
+        );
+      }
+      if (patch.items !== undefined) {
+        throw new DemoStoreError(
+          'Cannot modify RFQ Bill of Materials after supplier quotations have been uploaded. Delete the quotations first or create a new RFQ.',
+          409
+        );
+      }
+    }
+
+    let nextInvitedIds = existing.invitedSupplierIds || [];
+    if (patch.invitedSupplierIds !== undefined) {
+      const existingInvitedSet = new Set(existing.invitedSupplierIds || []);
+      const allowedSet = new Set(
+        session.workspace.suppliers
+          .filter((s) => s.isActive !== false || existingInvitedSet.has(s.id))
+          .map((s) => s.id)
+      );
+      nextInvitedIds = Array.isArray(patch.invitedSupplierIds)
+        ? patch.invitedSupplierIds.filter(
+            (id): id is string => typeof id === 'string' && allowedSet.has(id)
+          )
+        : [];
+    }
+
+    let nextItems = existing.items;
+    if (patch.items !== undefined && Array.isArray(patch.items)) {
+      const itemToken = crypto.randomBytes(3).toString('hex');
+      nextItems = (patch.items as Array<Record<string, unknown>>).map((raw, idx) => {
+        const sku = typeof raw.skuCode === 'string' ? raw.skuCode.trim() : '';
+        const desc = String(raw.description).trim();
+        const matchedCatalog = session.workspace.items.find(
+          (c) =>
+            (sku && c.skuCode.toLowerCase() === sku.toLowerCase()) ||
+            c.normalizedName === normalizeNameKey(desc)
+        );
+        return {
+          id: `${existing.id}-item-${idx + 1}-${itemToken}`,
+          rfqId: existing.id,
+          itemId: matchedCatalog?.id ?? null,
+          lineNo: idx + 1,
+          skuCode: sku,
+          description: desc,
+          quantity: Number(raw.quantity),
+          uom: typeof raw.uom === 'string' && raw.uom.trim() ? raw.uom.trim() : 'pcs',
+          targetUnitPrice:
+            raw.targetUnitPrice !== null &&
+            raw.targetUnitPrice !== undefined &&
+            raw.targetUnitPrice !== ''
+              ? Number(raw.targetUnitPrice)
+              : matchedCatalog?.lastAwardedUnitPrice ?? null,
+        };
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: Rfq = {
+      ...existing,
+      title: patch.title !== undefined ? String(patch.title).trim().slice(0, 200) : existing.title,
+      currency:
+        patch.currency !== undefined
+          ? (String(patch.currency) as Rfq['currency'])
+          : existing.currency,
+      incoterms:
+        patch.incoterms !== undefined && typeof patch.incoterms === 'string' && patch.incoterms.trim()
+          ? patch.incoterms.trim()
+          : existing.incoterms,
+      deliveryLocation:
+        patch.deliveryLocation !== undefined &&
+        typeof patch.deliveryLocation === 'string' &&
+        patch.deliveryLocation.trim()
+          ? patch.deliveryLocation.trim()
+          : existing.deliveryLocation,
+      deadlineDate:
+        patch.deadlineDate !== undefined &&
+        typeof patch.deadlineDate === 'string' &&
+        patch.deadlineDate.trim()
+          ? patch.deadlineDate.trim()
+          : existing.deadlineDate,
+      status:
+        patch.status !== undefined ? (String(patch.status) as Rfq['status']) : existing.status,
+      invitedSupplierIds: nextInvitedIds,
+      items: nextItems,
+      updatedAt: nowIso,
+    };
+
+    session.workspace.rfqs[rfqIdx] = updated;
+    this.addAudit(session, {
+      actorName: DEMO_USER.fullName,
+      actorRole: 'owner',
+      entityType: 'rfq',
+      entityId: updated.id,
+      action: 'DEMO_RFQ_UPDATED',
+      detail: `Updated demo RFQ ${updated.rfqNumber} (${updated.title}, status: ${updated.status}).`,
+    });
+
+    return structuredClone(updated);
+  }
+
+  deleteRfq(sessionId: string, rfqId: string): void {
+    const session = this.getOrCreateSession(sessionId);
+    const rfqIdx = session.workspace.rfqs.findIndex((r) => r.id === rfqId);
+    if (rfqIdx === -1) {
+      throw new DemoStoreError('Demo RFQ not found.', 404);
+    }
+    const existing = session.workspace.rfqs[rfqIdx];
+
+    const existingAwards = session.workspace.awards.filter((a) => a.rfqId === existing.id);
+    if (existingAwards.length > 0) {
+      throw new DemoStoreError(
+        `Cannot delete RFQ ${existing.rfqNumber} because it has ${existingAwards.length} award decision record(s) in the audit trail.`,
+        409
+      );
+    }
+
+    const existingQuotes = session.workspace.quotations.filter((q) => q.rfqId === existing.id);
+    if (existingQuotes.length > 0) {
+      throw new DemoStoreError(
+        `Cannot delete RFQ ${existing.rfqNumber} because ${existingQuotes.length} supplier quotation(s) are attached. Delete the quotations first.`,
+        409
+      );
+    }
+
+    session.workspace.rfqs.splice(rfqIdx, 1);
+    this.addAudit(session, {
+      actorName: DEMO_USER.fullName,
+      actorRole: 'owner',
+      entityType: 'rfq',
+      entityId: existing.id,
+      action: 'DEMO_RFQ_DELETED',
+      detail: `Deleted demo RFQ ${existing.rfqNumber} (${existing.title}).`,
+    });
+  }
+
   createSupplier(
     sessionId: string,
     input: {
@@ -1813,7 +2085,12 @@ export class DemoWorkspaceStore {
         (taxId && s.taxId.toUpperCase() === taxId)
     );
     if (dup) {
-      throw new DemoStoreError('A supplier with this name or Tax ID already exists in the demo workspace.', 409);
+      throw new DemoStoreError(
+        dup.isActive === false
+          ? `Supplier "${dup.name}" already exists as an archived supplier. Reactivate the existing supplier instead.`
+          : 'A supplier with this name or Tax ID already exists in the demo workspace.',
+        409
+      );
     }
 
     const supplier: Supplier = {
@@ -1831,6 +2108,8 @@ export class DemoWorkspaceStore {
       categories: Array.isArray(input.categories)
         ? input.categories.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
         : [],
+      isActive: true,
+      archivedAt: null,
       createdAt: new Date().toISOString(),
     };
 
@@ -1847,6 +2126,396 @@ export class DemoWorkspaceStore {
     return structuredClone(supplier);
   }
 
+  updateSupplier(
+    sessionId: string,
+    supplierId: string,
+    patch: {
+      name?: unknown;
+      taxId?: unknown;
+      city?: unknown;
+      contactName?: unknown;
+      email?: unknown;
+      phoneWhatsapp?: unknown;
+      defaultPaymentTerms?: unknown;
+      categories?: unknown;
+      isActive?: unknown;
+    }
+  ): Supplier {
+    const session = this.getOrCreateSession(sessionId);
+    const idx = session.workspace.suppliers.findIndex((s) => s.id === supplierId);
+    if (idx === -1) {
+      throw new DemoStoreError('Demo supplier not found.', 404);
+    }
+    const existing = session.workspace.suppliers[idx];
+
+    if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim())) {
+      throw new DemoStoreError('Supplier legal company name cannot be empty.', 400);
+    }
+    if (patch.isActive !== undefined && typeof patch.isActive !== 'boolean') {
+      throw new DemoStoreError('isActive must be a boolean.', 400);
+    }
+
+    const nextName = patch.name !== undefined ? String(patch.name).trim() : existing.name;
+    const nextTaxId =
+      patch.taxId !== undefined ? String(patch.taxId || '').trim().toUpperCase() : existing.taxId;
+
+    const dup = session.workspace.suppliers.find(
+      (s) =>
+        s.id !== existing.id &&
+        (s.name.toLowerCase() === nextName.toLowerCase() ||
+          (nextTaxId && s.taxId.toUpperCase() === nextTaxId))
+    );
+    if (dup) {
+      throw new DemoStoreError(
+        `Duplicate supplier detected: "${dup.name}" already uses this name or Tax ID/GSTIN.`,
+        409
+      );
+    }
+
+    const wasActive = existing.isActive !== false;
+    const nextIsActive = patch.isActive !== undefined ? patch.isActive : wasActive;
+    const nextArchivedAt =
+      nextIsActive === false ? existing.archivedAt || new Date().toISOString() : null;
+
+    const updated: Supplier = {
+      ...existing,
+      name: nextName,
+      taxId: nextTaxId,
+      city: patch.city !== undefined ? String(patch.city || '').trim() : existing.city,
+      contactName:
+        patch.contactName !== undefined
+          ? String(patch.contactName || '').trim()
+          : existing.contactName,
+      email: patch.email !== undefined ? String(patch.email || '').trim() : existing.email,
+      phoneWhatsapp:
+        patch.phoneWhatsapp !== undefined
+          ? String(patch.phoneWhatsapp || '').trim()
+          : existing.phoneWhatsapp,
+      defaultPaymentTerms:
+        patch.defaultPaymentTerms !== undefined &&
+        typeof patch.defaultPaymentTerms === 'string' &&
+        patch.defaultPaymentTerms.trim()
+          ? patch.defaultPaymentTerms.trim()
+          : existing.defaultPaymentTerms,
+      categories:
+        patch.categories !== undefined && Array.isArray(patch.categories)
+          ? patch.categories.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+          : existing.categories,
+      isActive: nextIsActive,
+      archivedAt: nextArchivedAt,
+    };
+
+    session.workspace.suppliers[idx] = updated;
+    const action =
+      wasActive && !nextIsActive
+        ? 'DEMO_SUPPLIER_ARCHIVED'
+        : !wasActive && nextIsActive
+        ? 'DEMO_SUPPLIER_REACTIVATED'
+        : 'DEMO_SUPPLIER_UPDATED';
+
+    this.addAudit(session, {
+      actorName: DEMO_USER.fullName,
+      actorRole: 'owner',
+      entityType: 'supplier',
+      entityId: updated.id,
+      action,
+      detail:
+        action === 'DEMO_SUPPLIER_ARCHIVED'
+          ? `Archived demo supplier ${updated.name}.`
+          : action === 'DEMO_SUPPLIER_REACTIVATED'
+          ? `Reactivated demo supplier ${updated.name}.`
+          : `Updated demo supplier ${updated.name}.`,
+    });
+
+    return structuredClone(updated);
+  }
+
+  deleteSupplier(sessionId: string, supplierId: string): void {
+    const session = this.getOrCreateSession(sessionId);
+    const idx = session.workspace.suppliers.findIndex((s) => s.id === supplierId);
+    if (idx === -1) {
+      throw new DemoStoreError('Demo supplier not found.', 404);
+    }
+    const existing = session.workspace.suppliers[idx];
+
+    const hasQuote = session.workspace.quotations.some((q) => q.supplierId === existing.id);
+    const hasAlloc = session.workspace.awards.some((a) =>
+      a.allocations.some((al) => al.supplierId === existing.id)
+    );
+    const hasPriceHistory = session.workspace.items.some(
+      (item) =>
+        item.lastSupplierId === existing.id ||
+        item.priceHistory.some((h) => h.supplierId === existing.id)
+    );
+
+    if (hasQuote || hasAlloc || hasPriceHistory) {
+      throw new DemoStoreError(
+        `Cannot permanently delete supplier "${existing.name}" because it is referenced by quotations, award allocations, or price history. Archive the supplier instead.`,
+        409
+      );
+    }
+
+    for (const r of session.workspace.rfqs) {
+      if (r.invitedSupplierIds.includes(existing.id)) {
+        r.invitedSupplierIds = r.invitedSupplierIds.filter((id) => id !== existing.id);
+      }
+    }
+
+    session.workspace.suppliers.splice(idx, 1);
+    this.addAudit(session, {
+      actorName: DEMO_USER.fullName,
+      actorRole: 'owner',
+      entityType: 'supplier',
+      entityId: existing.id,
+      action: 'DEMO_SUPPLIER_DELETED',
+      detail: `Deleted unreferenced demo supplier ${existing.name}.`,
+    });
+  }
+
+  createCatalogItem(
+    sessionId: string,
+    input: { skuCode?: unknown; name?: unknown; defaultUom?: unknown; hsnSacCode?: unknown }
+  ): CatalogItem {
+    const session = this.getOrCreateSession(sessionId);
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!name) {
+      throw new DemoStoreError('Item name is required.', 400);
+    }
+    const normalized = normalizeNameKey(name);
+    if (!normalized) {
+      throw new DemoStoreError('Item name must include alphanumeric characters.', 400);
+    }
+    const trimmedSku = typeof input.skuCode === 'string' ? input.skuCode.trim() : '';
+
+    const duplicate = session.workspace.items.find(
+      (ci) =>
+        ci.normalizedName === normalized ||
+        (trimmedSku && ci.skuCode && ci.skuCode.toLowerCase() === trimmedSku.toLowerCase())
+    );
+    if (duplicate) {
+      throw new DemoStoreError(
+        `Duplicate catalog item detected: "${duplicate.name}" matches this SKU or item name.`,
+        409
+      );
+    }
+
+    const item: CatalogItem = {
+      id: `demo-item-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`,
+      skuCode: trimmedSku,
+      name,
+      normalizedName: normalized,
+      defaultUom:
+        typeof input.defaultUom === 'string' && input.defaultUom.trim()
+          ? input.defaultUom.trim()
+          : 'pcs',
+      hsnSacCode: typeof input.hsnSacCode === 'string' ? input.hsnSacCode.trim() : '',
+      lastAwardedUnitPrice: null,
+      lastAwardedCurrency: null,
+      lastAwardedAt: null,
+      lastSupplierId: null,
+      priceHistory: [],
+    };
+
+    session.workspace.items.unshift(item);
+    this.addAudit(session, {
+      actorName: DEMO_USER.fullName,
+      actorRole: 'owner',
+      entityType: 'catalog_item',
+      entityId: item.id,
+      action: 'DEMO_CATALOG_ITEM_CREATED',
+      detail: `Created demo catalog item ${item.name}${item.skuCode ? ` (${item.skuCode})` : ''}.`,
+    });
+
+    return structuredClone(item);
+  }
+
+  updateCatalogItem(
+    sessionId: string,
+    itemId: string,
+    patch: { skuCode?: unknown; name?: unknown; defaultUom?: unknown; hsnSacCode?: unknown }
+  ): CatalogItem {
+    const session = this.getOrCreateSession(sessionId);
+    const idx = session.workspace.items.findIndex((i) => i.id === itemId);
+    if (idx === -1) {
+      throw new DemoStoreError('Demo catalog item not found.', 404);
+    }
+    const existing = session.workspace.items[idx];
+
+    if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim())) {
+      throw new DemoStoreError('Item name cannot be empty.', 400);
+    }
+
+    const nextName = patch.name !== undefined ? String(patch.name).trim() : existing.name;
+    const nextNormalized = normalizeNameKey(nextName);
+    if (!nextNormalized) {
+      throw new DemoStoreError('Item name must include alphanumeric characters.', 400);
+    }
+    const nextSku =
+      patch.skuCode !== undefined ? String(patch.skuCode || '').trim() : existing.skuCode;
+
+    const duplicate = session.workspace.items.find(
+      (ci) =>
+        ci.id !== existing.id &&
+        (ci.normalizedName === nextNormalized ||
+          (nextSku && ci.skuCode && ci.skuCode.toLowerCase() === nextSku.toLowerCase()))
+    );
+    if (duplicate) {
+      throw new DemoStoreError(
+        `Duplicate catalog item detected: "${duplicate.name}" already uses this SKU or name.`,
+        409
+      );
+    }
+
+    const updated: CatalogItem = {
+      ...existing,
+      skuCode: nextSku,
+      name: nextName,
+      normalizedName: nextNormalized,
+      defaultUom:
+        patch.defaultUom !== undefined &&
+        typeof patch.defaultUom === 'string' &&
+        patch.defaultUom.trim()
+          ? patch.defaultUom.trim()
+          : existing.defaultUom,
+      hsnSacCode:
+        patch.hsnSacCode !== undefined ? String(patch.hsnSacCode || '').trim() : existing.hsnSacCode,
+    };
+
+    session.workspace.items[idx] = updated;
+    this.addAudit(session, {
+      actorName: DEMO_USER.fullName,
+      actorRole: 'owner',
+      entityType: 'catalog_item',
+      entityId: updated.id,
+      action: 'DEMO_CATALOG_ITEM_UPDATED',
+      detail: `Updated demo catalog item ${updated.name}${updated.skuCode ? ` (${updated.skuCode})` : ''}.`,
+    });
+
+    return structuredClone(updated);
+  }
+
+  deleteCatalogItem(sessionId: string, itemId: string): void {
+    const session = this.getOrCreateSession(sessionId);
+    const idx = session.workspace.items.findIndex((i) => i.id === itemId);
+    if (idx === -1) {
+      throw new DemoStoreError('Demo catalog item not found.', 404);
+    }
+    const existing = session.workspace.items[idx];
+
+    const referencedByRfq = session.workspace.rfqs.some((r) =>
+      r.items.some((it) => it.itemId === existing.id)
+    );
+    if (referencedByRfq || existing.priceHistory.length > 0) {
+      throw new DemoStoreError(
+        `Cannot delete catalog item "${existing.name}" because it is referenced by RFQ line items or price history records.`,
+        409
+      );
+    }
+
+    session.workspace.items.splice(idx, 1);
+    this.addAudit(session, {
+      actorName: DEMO_USER.fullName,
+      actorRole: 'owner',
+      entityType: 'catalog_item',
+      entityId: existing.id,
+      action: 'DEMO_CATALOG_ITEM_DELETED',
+      detail: `Deleted demo catalog item ${existing.name}${existing.skuCode ? ` (${existing.skuCode})` : ''}.`,
+    });
+  }
+
+  private filterSortedDemoAuditLogs(
+    session: DemoSessionState,
+    params: { entityType?: string; action?: string; q?: string }
+  ): AuditLogEntry[] {
+    const validTypes = new Set([
+      'rfq',
+      'quotation',
+      'quotation_line',
+      'award',
+      'supplier',
+      'catalog_item',
+      'settings',
+      'auth',
+      'membership',
+      'document',
+    ]);
+    if (params.entityType !== undefined && params.entityType !== '' && !validTypes.has(params.entityType)) {
+      throw new DemoStoreError('Invalid audit log entityType filter.', 400);
+    }
+    const qLower = params.q && params.q.trim() ? params.q.trim().toLowerCase() : '';
+    const actionTrim = params.action && params.action.trim() ? params.action.trim() : '';
+
+    return [...session.workspace.auditLogs]
+      .filter((entry) => {
+        if (params.entityType && entry.entityType !== params.entityType) return false;
+        if (actionTrim && entry.action !== actionTrim) return false;
+        if (qLower) {
+          const hay = `${entry.action} ${entry.detail} ${entry.actorName} ${entry.entityId}`.toLowerCase();
+          if (!hay.includes(qLower)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  }
+
+  queryAuditLogs(
+    sessionId: string,
+    params: { limit?: unknown; cursor?: string; entityType?: string; action?: string; q?: string }
+  ): AuditLogPageResponse {
+    const session = this.getOrCreateSession(sessionId);
+    let limit = 50;
+    if (params.limit !== undefined && params.limit !== '') {
+      const parsed = Number(params.limit);
+      if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+        throw new DemoStoreError('limit must be a positive integer.', 400);
+      }
+      limit = Math.min(100, parsed);
+    }
+
+    let decodedCursor: { createdAt: string; id: string } | null = null;
+    if (params.cursor && params.cursor.trim()) {
+      try {
+        decodedCursor = decodeAuditCursor(params.cursor);
+      } catch (err) {
+        if (err instanceof StoreError) {
+          throw new DemoStoreError(err.message, err.statusCode);
+        }
+        throw new DemoStoreError('Invalid audit log pagination cursor.', 400);
+      }
+    }
+
+    const matched = this.filterSortedDemoAuditLogs(session, params);
+    const totalMatching = matched.length;
+    const afterCursor = decodedCursor
+      ? matched.filter(
+          (entry) =>
+            entry.createdAt < decodedCursor!.createdAt ||
+            (entry.createdAt === decodedCursor!.createdAt && entry.id < decodedCursor!.id)
+        )
+      : matched;
+
+    const slice = afterCursor.slice(0, limit);
+    const hasMore = afterCursor.length > limit;
+    const last = slice[slice.length - 1];
+    const nextCursor = hasMore && last ? encodeAuditCursor(last.createdAt, last.id) : null;
+
+    return {
+      entries: structuredClone(slice),
+      nextCursor,
+      hasMore,
+      totalMatching,
+      limit,
+    };
+  }
+
+  exportAuditLogs(
+    sessionId: string,
+    params: { entityType?: string; action?: string; q?: string }
+  ): AuditLogEntry[] {
+    const session = this.getOrCreateSession(sessionId);
+    return structuredClone(this.filterSortedDemoAuditLogs(session, params));
+  }
+
   getExtractionContext(sessionId: string, rfqId: string, supplierId: string): {
     rfq: Rfq;
     settings: OrganizationSettings;
@@ -1860,6 +2529,12 @@ export class DemoWorkspaceStore {
     const supplier = session.workspace.suppliers.find((s) => s.id === supplierId);
     if (!supplier) {
       throw new DemoStoreError('Demo supplier not found.', 404);
+    }
+    if (supplier.isActive === false) {
+      throw new DemoStoreError(
+        `Demo supplier "${supplier.name}" is archived. Reactivate this supplier before extracting new quotations.`,
+        409
+      );
     }
     return {
       rfq: structuredClone(rfq),

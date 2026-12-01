@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, ilike, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import type { DrizzleDb } from '../src/db/index.ts';
 import {
   aiExtractionReservations,
@@ -26,6 +26,7 @@ import { AwardValidationError, validateAwardSubmission } from '../src/lib/awardV
 import type {
   AiTokenUsageTelemetry,
   AuditLogEntry,
+  AuditLogPageResponse,
   AuthUser,
   AwardAllocation,
   AwardDecision,
@@ -90,6 +91,53 @@ const DEFAULT_UOM_ALIASES: Record<string, string> = {
 const VALID_CURRENCIES = new Set(['INR', 'USD', 'GBP', 'EUR']);
 const VALID_TAX_REGIMES = new Set(['INDIA_GST', 'UK_VAT', 'US_TAX', 'NONE']);
 const VALID_MATCH_STATUSES = new Set(['matched', 'unmapped', 'not_quoted', 'alternate_spec']);
+const VALID_MANUAL_RFQ_STATUSES = new Set(['draft', 'collecting', 'in_review', 'closed']);
+const WORKFLOW_MANAGED_RFQ_STATUSES = new Set(['pending_approval', 'approved', 'awarded']);
+const VALID_AUDIT_ENTITY_TYPES = new Set<AuditLogEntry['entityType']>([
+  'rfq',
+  'quotation',
+  'quotation_line',
+  'award',
+  'supplier',
+  'catalog_item',
+  'settings',
+  'auth',
+  'membership',
+  'document',
+]);
+
+export function encodeAuditCursor(createdAt: string, id: string): string {
+  return Buffer.from(JSON.stringify({ createdAt, id }), 'utf8').toString('base64url');
+}
+
+export function decodeAuditCursor(raw: string): { createdAt: string; id: string } {
+  if (typeof raw !== 'string' || !raw.trim() || raw.length > 512) {
+    throw new StoreError(400, 'Invalid audit log pagination cursor.');
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(raw.trim(), 'base64url').toString('utf8')) as {
+      createdAt?: unknown;
+      id?: unknown;
+    };
+    if (
+      !parsed ||
+      typeof parsed.createdAt !== 'string' ||
+      !parsed.createdAt.trim() ||
+      Number.isNaN(Date.parse(parsed.createdAt)) ||
+      typeof parsed.id !== 'string' ||
+      !parsed.id.trim()
+    ) {
+      throw new Error('Malformed cursor fields');
+    }
+    return { createdAt: parsed.createdAt, id: parsed.id };
+  } catch {
+    throw new StoreError(400, 'Invalid audit log pagination cursor.');
+  }
+}
+
+function escapeSqlLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, '\\$&');
+}
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${generateSecureToken(6)}`;
@@ -1700,7 +1748,7 @@ export class PgDataStore {
           .select()
           .from(auditLogs)
           .where(eq(auditLogs.organizationId, organizationId))
-          .orderBy(desc(auditLogs.createdAt))
+          .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
           .limit(300),
       ]);
 
@@ -1896,6 +1944,8 @@ export class PgDataStore {
         phoneWhatsapp: s.phoneWhatsapp,
         defaultPaymentTerms: s.defaultPaymentTerms,
         categories: s.categories || [],
+        isActive: s.isActive,
+        archivedAt: s.archivedAt,
         createdAt: s.createdAt,
       }));
 
@@ -2071,7 +2121,12 @@ export class PgDataStore {
         const orgSuppliers = await tx
           .select({ id: suppliers.id })
           .from(suppliers)
-          .where(eq(suppliers.organizationId, params.organizationId));
+          .where(
+            and(
+              eq(suppliers.organizationId, params.organizationId),
+              eq(suppliers.isActive, true)
+            )
+          );
         const validSupplierSet = new Set(orgSuppliers.map((s) => s.id));
         const safeSuppliers = Array.isArray(invitedSupplierIds)
           ? invitedSupplierIds.filter(
@@ -2469,6 +2524,12 @@ export class PgDataStore {
             (trimmedTaxId && s.taxId && s.taxId.toLowerCase() === trimmedTaxId.toLowerCase())
         );
         if (duplicate) {
+          if (!duplicate.isActive) {
+            throw new StoreError(
+              409,
+              `Duplicate supplier detected: "${duplicate.name}" matches this name or Tax ID/GSTIN and is currently archived. Reactivate that supplier from the Archived filter instead.`
+            );
+          }
           throw new StoreError(
             409,
             `Duplicate supplier detected: "${duplicate.name}" matches this name or Tax ID/GSTIN.`
@@ -2490,6 +2551,8 @@ export class PgDataStore {
           categories: Array.isArray(categories)
             ? categories.filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
             : [],
+          isActive: true,
+          archivedAt: null,
           createdAt: new Date().toISOString(),
         };
 
@@ -2504,6 +2567,8 @@ export class PgDataStore {
           phoneWhatsapp: supplier.phoneWhatsapp,
           defaultPaymentTerms: supplier.defaultPaymentTerms,
           categories: supplier.categories,
+          isActive: true,
+          archivedAt: null,
           createdAt: supplier.createdAt,
         });
 
@@ -2525,8 +2590,281 @@ export class PgDataStore {
     }
   }
 
+  async updateSupplier(params: {
+    organizationId: string;
+    supplierId: string;
+    actorUserId: string;
+    actorName: string;
+    actorRole: UserRole;
+    patch: {
+      name?: unknown;
+      taxId?: unknown;
+      city?: unknown;
+      contactName?: unknown;
+      email?: unknown;
+      phoneWhatsapp?: unknown;
+      defaultPaymentTerms?: unknown;
+      categories?: unknown;
+      isActive?: unknown;
+    };
+  }): Promise<Supplier> {
+    try {
+      const { patch } = params;
+      if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim())) {
+        throw new StoreError(400, 'Supplier name cannot be empty.');
+      }
+      if (patch.isActive !== undefined && typeof patch.isActive !== 'boolean') {
+        throw new StoreError(400, 'isActive must be a boolean.');
+      }
+
+      return await this.db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(suppliers)
+          .where(
+            and(
+              eq(suppliers.id, params.supplierId),
+              eq(suppliers.organizationId, params.organizationId)
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!existing) {
+          throw new StoreError(404, 'Supplier not found.');
+        }
+
+        const nextName =
+          patch.name !== undefined ? String(patch.name).trim() : existing.name;
+        const nextTaxId =
+          patch.taxId !== undefined ? String(patch.taxId || '').trim() : existing.taxId;
+
+        const others = await tx
+          .select()
+          .from(suppliers)
+          .where(
+            and(
+              eq(suppliers.organizationId, params.organizationId),
+              ne(suppliers.id, existing.id)
+            )
+          );
+
+        const duplicate = others.find(
+          (s) =>
+            s.name.toLowerCase() === nextName.toLowerCase() ||
+            (nextTaxId && s.taxId && s.taxId.toLowerCase() === nextTaxId.toLowerCase())
+        );
+        if (duplicate) {
+          throw new StoreError(
+            409,
+            `Duplicate supplier detected: "${duplicate.name}" already uses this name or Tax ID/GSTIN.`
+          );
+        }
+
+        const nextIsActive: boolean =
+          typeof patch.isActive === 'boolean' ? patch.isActive : Boolean(existing.isActive);
+        const nextArchivedAt =
+          nextIsActive === false
+            ? existing.archivedAt || new Date().toISOString()
+            : null;
+
+        const nextValues = {
+          name: nextName,
+          taxId: nextTaxId,
+          city:
+            patch.city !== undefined ? String(patch.city || '').trim() : existing.city,
+          contactName:
+            patch.contactName !== undefined
+              ? String(patch.contactName || '').trim()
+              : existing.contactName,
+          email:
+            patch.email !== undefined ? String(patch.email || '').trim() : existing.email,
+          phoneWhatsapp:
+            patch.phoneWhatsapp !== undefined
+              ? String(patch.phoneWhatsapp || '').trim()
+              : existing.phoneWhatsapp,
+          defaultPaymentTerms:
+            patch.defaultPaymentTerms !== undefined &&
+            typeof patch.defaultPaymentTerms === 'string' &&
+            patch.defaultPaymentTerms.trim()
+              ? patch.defaultPaymentTerms.trim()
+              : existing.defaultPaymentTerms,
+          categories:
+            patch.categories !== undefined
+              ? Array.isArray(patch.categories)
+                ? patch.categories.filter(
+                    (c): c is string => typeof c === 'string' && c.trim().length > 0
+                  )
+                : existing.categories || []
+              : existing.categories || [],
+          isActive: nextIsActive,
+          archivedAt: nextArchivedAt,
+        };
+
+        const [updated] = await tx
+          .update(suppliers)
+          .set(nextValues)
+          .where(
+            and(
+              eq(suppliers.id, existing.id),
+              eq(suppliers.organizationId, params.organizationId)
+            )
+          )
+          .returning();
+
+        const action =
+          existing.isActive && !nextIsActive
+            ? 'SUPPLIER_ARCHIVED'
+            : !existing.isActive && nextIsActive
+            ? 'SUPPLIER_REACTIVATED'
+            : 'SUPPLIER_UPDATED';
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          entityType: 'supplier',
+          entityId: updated.id,
+          action,
+          detail:
+            action === 'SUPPLIER_ARCHIVED'
+              ? `Archived supplier ${updated.name}.`
+              : action === 'SUPPLIER_REACTIVATED'
+              ? `Reactivated supplier ${updated.name}.`
+              : `Updated supplier ${updated.name} (${updated.taxId || 'No Tax ID'}).`,
+        });
+
+        return {
+          id: updated.id,
+          name: updated.name,
+          taxId: updated.taxId,
+          city: updated.city,
+          contactName: updated.contactName,
+          email: updated.email,
+          phoneWhatsapp: updated.phoneWhatsapp,
+          defaultPaymentTerms: updated.defaultPaymentTerms,
+          categories: updated.categories || [],
+          isActive: updated.isActive,
+          archivedAt: updated.archivedAt,
+          createdAt: updated.createdAt,
+        };
+      });
+    } catch (err) {
+      handleDbError(err, 'updateSupplier');
+    }
+  }
+
+  async deleteSupplier(params: {
+    organizationId: string;
+    supplierId: string;
+    actorUserId: string;
+    actorName: string;
+    actorRole: UserRole;
+  }): Promise<void> {
+    try {
+      await this.db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(suppliers)
+          .where(
+            and(
+              eq(suppliers.id, params.supplierId),
+              eq(suppliers.organizationId, params.organizationId)
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!existing) {
+          throw new StoreError(404, 'Supplier not found.');
+        }
+
+        const [referencedQuote] = await tx
+          .select({ id: quotations.id })
+          .from(quotations)
+          .where(
+            and(
+              eq(quotations.organizationId, params.organizationId),
+              eq(quotations.supplierId, existing.id)
+            )
+          )
+          .limit(1);
+
+        const [referencedAlloc] = await tx
+          .select({ id: awardAllocations.id })
+          .from(awardAllocations)
+          .where(
+            and(
+              eq(awardAllocations.organizationId, params.organizationId),
+              eq(awardAllocations.supplierId, existing.id)
+            )
+          )
+          .limit(1);
+
+        const [referencedPrice] = await tx
+          .select({ id: priceHistory.id })
+          .from(priceHistory)
+          .where(
+            and(
+              eq(priceHistory.organizationId, params.organizationId),
+              eq(priceHistory.supplierId, existing.id)
+            )
+          )
+          .limit(1);
+
+        if (referencedQuote || referencedAlloc || referencedPrice) {
+          throw new StoreError(
+            409,
+            `Cannot permanently delete supplier "${existing.name}" because it is referenced by quotations, award allocations, or price history. Archive the supplier instead.`
+          );
+        }
+
+        const orgRfqs = await tx
+          .select({ id: rfqs.id, invitedSupplierIds: rfqs.invitedSupplierIds })
+          .from(rfqs)
+          .where(eq(rfqs.organizationId, params.organizationId));
+        for (const r of orgRfqs) {
+          if (Array.isArray(r.invitedSupplierIds) && r.invitedSupplierIds.includes(existing.id)) {
+            await tx
+              .update(rfqs)
+              .set({
+                invitedSupplierIds: r.invitedSupplierIds.filter((id) => id !== existing.id),
+              })
+              .where(and(eq(rfqs.id, r.id), eq(rfqs.organizationId, params.organizationId)));
+          }
+        }
+
+        await tx
+          .delete(suppliers)
+          .where(
+            and(
+              eq(suppliers.id, existing.id),
+              eq(suppliers.organizationId, params.organizationId)
+            )
+          );
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          entityType: 'supplier',
+          entityId: existing.id,
+          action: 'SUPPLIER_DELETED',
+          detail: `Deleted unreferenced supplier ${existing.name}.`,
+        });
+      });
+    } catch (err) {
+      handleDbError(err, 'deleteSupplier');
+    }
+  }
+
   async createCatalogItem(params: {
     organizationId: string;
+    actorUserId?: string | null;
+    actorName?: string;
+    actorRole?: UserRole;
     input: { skuCode?: unknown; name?: unknown; defaultUom?: unknown; hsnSacCode?: unknown };
   }): Promise<CatalogItem> {
     try {
@@ -2535,41 +2873,687 @@ export class PgDataStore {
         throw new StoreError(400, 'Item name is required.');
       }
 
-      const item: CatalogItem = {
-        id: makeId('item'),
-        skuCode: typeof skuCode === 'string' ? skuCode.trim() : '',
-        name: name.trim(),
-        normalizedName: name
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, ' ')
-          .trim(),
-        defaultUom: typeof defaultUom === 'string' && defaultUom.trim() ? defaultUom.trim() : 'pcs',
-        hsnSacCode: typeof hsnSacCode === 'string' ? hsnSacCode.trim() : '',
-        lastAwardedUnitPrice: null,
-        lastAwardedCurrency: null,
-        lastAwardedAt: null,
-        lastSupplierId: null,
-        priceHistory: [],
-      };
+      const trimmedSku = typeof skuCode === 'string' ? skuCode.trim() : '';
+      const trimmedName = name.trim();
+      const normalized = trimmedName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+      if (!normalized) {
+        throw new StoreError(400, 'Item name must include alphanumeric characters.');
+      }
 
-      await this.db.insert(catalogItems).values({
-        id: item.id,
-        organizationId: params.organizationId,
-        skuCode: item.skuCode,
-        name: item.name,
-        normalizedName: item.normalizedName,
-        defaultUom: item.defaultUom,
-        hsnSacCode: item.hsnSacCode,
-        lastAwardedUnitPrice: null,
-        lastAwardedCurrency: null,
-        lastAwardedAt: null,
-        lastSupplierId: null,
+      return await this.db.transaction(async (tx) => {
+        const existingItems = await tx
+          .select()
+          .from(catalogItems)
+          .where(eq(catalogItems.organizationId, params.organizationId));
+
+        const duplicate = existingItems.find(
+          (ci) =>
+            ci.normalizedName === normalized ||
+            (trimmedSku && ci.skuCode && ci.skuCode.toLowerCase() === trimmedSku.toLowerCase())
+        );
+        if (duplicate) {
+          throw new StoreError(
+            409,
+            `Duplicate catalog item detected: "${duplicate.name}" matches this SKU or item name.`
+          );
+        }
+
+        const item: CatalogItem = {
+          id: makeId('item'),
+          skuCode: trimmedSku,
+          name: trimmedName,
+          normalizedName: normalized,
+          defaultUom:
+            typeof defaultUom === 'string' && defaultUom.trim() ? defaultUom.trim() : 'pcs',
+          hsnSacCode: typeof hsnSacCode === 'string' ? hsnSacCode.trim() : '',
+          lastAwardedUnitPrice: null,
+          lastAwardedCurrency: null,
+          lastAwardedAt: null,
+          lastSupplierId: null,
+          priceHistory: [],
+        };
+
+        await tx.insert(catalogItems).values({
+          id: item.id,
+          organizationId: params.organizationId,
+          skuCode: item.skuCode,
+          name: item.name,
+          normalizedName: item.normalizedName,
+          defaultUom: item.defaultUom,
+          hsnSacCode: item.hsnSacCode,
+          lastAwardedUnitPrice: null,
+          lastAwardedCurrency: null,
+          lastAwardedAt: null,
+          lastSupplierId: null,
+        });
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId ?? null,
+          actorName: params.actorName || 'Workspace Member',
+          actorRole: params.actorRole || 'buyer',
+          entityType: 'catalog_item',
+          entityId: item.id,
+          action: 'CATALOG_ITEM_CREATED',
+          detail: `Created catalog item ${item.name}${item.skuCode ? ` (${item.skuCode})` : ''}.`,
+        });
+
+        return item;
       });
-
-      return item;
     } catch (err) {
       handleDbError(err, 'createCatalogItem');
+    }
+  }
+
+  async updateCatalogItem(params: {
+    organizationId: string;
+    itemId: string;
+    actorUserId: string;
+    actorName: string;
+    actorRole: UserRole;
+    patch: { skuCode?: unknown; name?: unknown; defaultUom?: unknown; hsnSacCode?: unknown };
+  }): Promise<CatalogItem> {
+    try {
+      const { patch } = params;
+      if (patch.name !== undefined && (typeof patch.name !== 'string' || !patch.name.trim())) {
+        throw new StoreError(400, 'Item name cannot be empty.');
+      }
+
+      return await this.db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(catalogItems)
+          .where(
+            and(
+              eq(catalogItems.id, params.itemId),
+              eq(catalogItems.organizationId, params.organizationId)
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!existing) {
+          throw new StoreError(404, 'Catalog item not found.');
+        }
+
+        const nextName = patch.name !== undefined ? String(patch.name).trim() : existing.name;
+        const nextNormalized = nextName
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
+        if (!nextNormalized) {
+          throw new StoreError(400, 'Item name must include alphanumeric characters.');
+        }
+        const nextSku =
+          patch.skuCode !== undefined ? String(patch.skuCode || '').trim() : existing.skuCode;
+        const nextUom =
+          patch.defaultUom !== undefined &&
+          typeof patch.defaultUom === 'string' &&
+          patch.defaultUom.trim()
+            ? patch.defaultUom.trim()
+            : existing.defaultUom;
+        const nextHsn =
+          patch.hsnSacCode !== undefined
+            ? String(patch.hsnSacCode || '').trim()
+            : existing.hsnSacCode;
+
+        const others = await tx
+          .select()
+          .from(catalogItems)
+          .where(
+            and(
+              eq(catalogItems.organizationId, params.organizationId),
+              ne(catalogItems.id, existing.id)
+            )
+          );
+
+        const duplicate = others.find(
+          (ci) =>
+            ci.normalizedName === nextNormalized ||
+            (nextSku && ci.skuCode && ci.skuCode.toLowerCase() === nextSku.toLowerCase())
+        );
+        if (duplicate) {
+          throw new StoreError(
+            409,
+            `Duplicate catalog item detected: "${duplicate.name}" already uses this SKU or name.`
+          );
+        }
+
+        const [updated] = await tx
+          .update(catalogItems)
+          .set({
+            skuCode: nextSku,
+            name: nextName,
+            normalizedName: nextNormalized,
+            defaultUom: nextUom,
+            hsnSacCode: nextHsn,
+          })
+          .where(
+            and(
+              eq(catalogItems.id, existing.id),
+              eq(catalogItems.organizationId, params.organizationId)
+            )
+          )
+          .returning();
+
+        const histRows = await tx
+          .select()
+          .from(priceHistory)
+          .where(
+            and(
+              eq(priceHistory.organizationId, params.organizationId),
+              eq(priceHistory.catalogItemId, updated.id)
+            )
+          )
+          .orderBy(desc(priceHistory.awardedAt));
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          entityType: 'catalog_item',
+          entityId: updated.id,
+          action: 'CATALOG_ITEM_UPDATED',
+          detail: `Updated catalog item ${updated.name}${updated.skuCode ? ` (${updated.skuCode})` : ''}.`,
+        });
+
+        return {
+          id: updated.id,
+          skuCode: updated.skuCode,
+          name: updated.name,
+          normalizedName: updated.normalizedName,
+          defaultUom: updated.defaultUom,
+          hsnSacCode: updated.hsnSacCode,
+          lastAwardedUnitPrice: updated.lastAwardedUnitPrice,
+          lastAwardedCurrency: updated.lastAwardedCurrency,
+          lastAwardedAt: updated.lastAwardedAt,
+          lastSupplierId: updated.lastSupplierId,
+          priceHistory: histRows.map((h) => ({
+            rfqId: h.rfqId,
+            rfqNumber: h.rfqNumber,
+            supplierId: h.supplierId,
+            supplierName: h.supplierName,
+            unitLandedPrice: h.unitLandedPrice,
+            currency: h.currency,
+            awardedAt: h.awardedAt,
+          })),
+        };
+      });
+    } catch (err) {
+      handleDbError(err, 'updateCatalogItem');
+    }
+  }
+
+  async deleteCatalogItem(params: {
+    organizationId: string;
+    itemId: string;
+    actorUserId: string;
+    actorName: string;
+    actorRole: UserRole;
+  }): Promise<void> {
+    try {
+      await this.db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(catalogItems)
+          .where(
+            and(
+              eq(catalogItems.id, params.itemId),
+              eq(catalogItems.organizationId, params.organizationId)
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!existing) {
+          throw new StoreError(404, 'Catalog item not found.');
+        }
+
+        const [referencedRfqItem] = await tx
+          .select({ id: rfqItems.id })
+          .from(rfqItems)
+          .where(
+            and(
+              eq(rfqItems.organizationId, params.organizationId),
+              eq(rfqItems.itemId, existing.id)
+            )
+          )
+          .limit(1);
+
+        const [referencedPriceHistory] = await tx
+          .select({ id: priceHistory.id })
+          .from(priceHistory)
+          .where(
+            and(
+              eq(priceHistory.organizationId, params.organizationId),
+              eq(priceHistory.catalogItemId, existing.id)
+            )
+          )
+          .limit(1);
+
+        if (referencedRfqItem || referencedPriceHistory) {
+          throw new StoreError(
+            409,
+            `Cannot delete catalog item "${existing.name}" because it is referenced by RFQ line items or price history records.`
+          );
+        }
+
+        await tx
+          .delete(catalogItems)
+          .where(
+            and(
+              eq(catalogItems.id, existing.id),
+              eq(catalogItems.organizationId, params.organizationId)
+            )
+          );
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          entityType: 'catalog_item',
+          entityId: existing.id,
+          action: 'CATALOG_ITEM_DELETED',
+          detail: `Deleted catalog item ${existing.name}${existing.skuCode ? ` (${existing.skuCode})` : ''}.`,
+        });
+      });
+    } catch (err) {
+      handleDbError(err, 'deleteCatalogItem');
+    }
+  }
+
+  async getRfqById(organizationId: string, rfqId: string): Promise<Rfq> {
+    try {
+      const [rfqRow] = await this.db
+        .select()
+        .from(rfqs)
+        .where(and(eq(rfqs.id, rfqId), eq(rfqs.organizationId, organizationId)))
+        .limit(1);
+      if (!rfqRow) throw new StoreError(404, 'RFQ not found.');
+
+      const itemRows = await this.db
+        .select()
+        .from(rfqItems)
+        .where(and(eq(rfqItems.rfqId, rfqRow.id), eq(rfqItems.organizationId, organizationId)))
+        .orderBy(asc(rfqItems.lineNo));
+
+      return {
+        id: rfqRow.id,
+        rfqNumber: rfqRow.rfqNumber,
+        title: rfqRow.title,
+        status: rfqRow.status as Rfq['status'],
+        currency: rfqRow.currency as Rfq['currency'],
+        incoterms: rfqRow.incoterms,
+        deliveryLocation: rfqRow.deliveryLocation,
+        deadlineDate: rfqRow.deadlineDate,
+        createdBy: rfqRow.createdBy,
+        createdAt: rfqRow.createdAt,
+        updatedAt: rfqRow.updatedAt,
+        invitedSupplierIds: rfqRow.invitedSupplierIds || [],
+        items: itemRows.map((it) => ({
+          id: it.id,
+          rfqId: it.rfqId,
+          itemId: it.itemId,
+          lineNo: it.lineNo,
+          skuCode: it.skuCode,
+          description: it.description,
+          quantity: it.quantity,
+          uom: it.uom,
+          targetUnitPrice: it.targetUnitPrice,
+        })),
+      };
+    } catch (err) {
+      handleDbError(err, 'getRfqById');
+    }
+  }
+
+  async updateRfq(params: {
+    organizationId: string;
+    rfqId: string;
+    actorUserId: string;
+    actorName: string;
+    actorRole: UserRole;
+    patch: {
+      title?: unknown;
+      currency?: unknown;
+      incoterms?: unknown;
+      deliveryLocation?: unknown;
+      deadlineDate?: unknown;
+      status?: unknown;
+      invitedSupplierIds?: unknown;
+      items?: unknown;
+    };
+  }): Promise<Rfq> {
+    try {
+      const { patch } = params;
+      if (patch.title !== undefined && (typeof patch.title !== 'string' || !patch.title.trim())) {
+        throw new StoreError(400, 'RFQ title cannot be empty.');
+      }
+      if (patch.currency !== undefined && !VALID_CURRENCIES.has(String(patch.currency))) {
+        throw new StoreError(400, 'Unsupported RFQ currency.');
+      }
+      if (patch.status !== undefined) {
+        const s = String(patch.status);
+        if (WORKFLOW_MANAGED_RFQ_STATUSES.has(s)) {
+          throw new StoreError(
+            400,
+            `Status "${s}" is managed by the award approval workflow and cannot be set manually.`
+          );
+        }
+        if (!VALID_MANUAL_RFQ_STATUSES.has(s)) {
+          throw new StoreError(400, 'Unsupported RFQ status.');
+        }
+      }
+      if (patch.items !== undefined) {
+        if (!Array.isArray(patch.items) || patch.items.length === 0) {
+          throw new StoreError(400, 'RFQ must include at least one BOM line item.');
+        }
+        for (const it of patch.items) {
+          if (!it || typeof it.description !== 'string' || !it.description.trim()) {
+            throw new StoreError(400, 'Every RFQ item needs a description.');
+          }
+          const q = Number(it.quantity);
+          if (!Number.isFinite(q) || q <= 0) {
+            throw new StoreError(400, `Item "${it.description}" must have quantity > 0.`);
+          }
+          if (
+            it.targetUnitPrice !== null &&
+            it.targetUnitPrice !== undefined &&
+            it.targetUnitPrice !== ''
+          ) {
+            const tp = Number(it.targetUnitPrice);
+            if (!Number.isFinite(tp) || tp < 0) {
+              throw new StoreError(400, 'Target unit price cannot be negative.');
+            }
+          }
+        }
+      }
+
+      return await this.db.transaction(async (tx) => {
+        const [rfqRow] = await tx
+          .select()
+          .from(rfqs)
+          .where(and(eq(rfqs.id, params.rfqId), eq(rfqs.organizationId, params.organizationId)))
+          .for('update')
+          .limit(1);
+
+        if (!rfqRow) {
+          throw new StoreError(404, 'RFQ not found.');
+        }
+
+        const existingQuotes = await tx
+          .select({ id: quotations.id })
+          .from(quotations)
+          .where(and(eq(quotations.rfqId, rfqRow.id), eq(quotations.organizationId, params.organizationId)));
+
+        const existingAwards = await tx
+          .select({ id: awards.id, approvalStatus: awards.approvalStatus })
+          .from(awards)
+          .where(and(eq(awards.rfqId, rfqRow.id), eq(awards.organizationId, params.organizationId)));
+
+        const hasPendingAward = existingAwards.some((a) => a.approvalStatus === 'pending');
+        const hasApprovedAward = existingAwards.some((a) => a.approvalStatus === 'approved');
+
+        if (hasPendingAward) {
+          throw new StoreError(
+            409,
+            'Cannot edit an RFQ while an award recommendation is pending approval. Withdraw the pending award first.'
+          );
+        }
+
+        const hasNonStatusEdits =
+          patch.title !== undefined ||
+          patch.currency !== undefined ||
+          patch.incoterms !== undefined ||
+          patch.deliveryLocation !== undefined ||
+          patch.deadlineDate !== undefined ||
+          patch.invitedSupplierIds !== undefined ||
+          patch.items !== undefined;
+
+        if (hasApprovedAward) {
+          const isClosingOnly =
+            !hasNonStatusEdits &&
+            patch.status === 'closed' &&
+            (rfqRow.status === 'awarded' || rfqRow.status === 'closed');
+          if (!isClosingOnly) {
+            throw new StoreError(
+              409,
+              'Cannot modify an RFQ with an approved award decision. Only closing an awarded RFQ is permitted.'
+            );
+          }
+        }
+
+        if (existingQuotes.length > 0) {
+          if (patch.currency !== undefined && String(patch.currency) !== rfqRow.currency) {
+            throw new StoreError(
+              409,
+              'Cannot change RFQ currency after supplier quotations have been uploaded.'
+            );
+          }
+          if (patch.items !== undefined) {
+            throw new StoreError(
+              409,
+              'Cannot modify RFQ Bill of Materials after supplier quotations have been uploaded. Delete the quotations first or create a new RFQ.'
+            );
+          }
+        }
+
+        let nextInvitedIds = rfqRow.invitedSupplierIds || [];
+        if (patch.invitedSupplierIds !== undefined) {
+          const orgSuppliers = await tx
+            .select({ id: suppliers.id, isActive: suppliers.isActive })
+            .from(suppliers)
+            .where(eq(suppliers.organizationId, params.organizationId));
+          const existingInvitedSet = new Set(rfqRow.invitedSupplierIds || []);
+          const allowedSet = new Set(
+            orgSuppliers
+              .filter((s) => s.isActive || existingInvitedSet.has(s.id))
+              .map((s) => s.id)
+          );
+          nextInvitedIds = Array.isArray(patch.invitedSupplierIds)
+            ? patch.invitedSupplierIds.filter(
+                (id): id is string => typeof id === 'string' && allowedSet.has(id)
+              )
+            : [];
+        }
+
+        const nowIso = new Date().toISOString();
+        const nextTitle =
+          patch.title !== undefined ? String(patch.title).trim().slice(0, 200) : rfqRow.title;
+        const nextCurrency =
+          patch.currency !== undefined ? String(patch.currency) : rfqRow.currency;
+        const nextIncoterms =
+          patch.incoterms !== undefined && typeof patch.incoterms === 'string' && patch.incoterms.trim()
+            ? patch.incoterms.trim()
+            : rfqRow.incoterms;
+        const nextDeliveryLocation =
+          patch.deliveryLocation !== undefined &&
+          typeof patch.deliveryLocation === 'string' &&
+          patch.deliveryLocation.trim()
+            ? patch.deliveryLocation.trim()
+            : rfqRow.deliveryLocation;
+        const nextDeadlineDate =
+          patch.deadlineDate !== undefined &&
+          typeof patch.deadlineDate === 'string' &&
+          patch.deadlineDate.trim()
+            ? patch.deadlineDate.trim()
+            : rfqRow.deadlineDate;
+        const nextStatus =
+          patch.status !== undefined ? String(patch.status) : rfqRow.status;
+
+        await tx
+          .update(rfqs)
+          .set({
+            title: nextTitle,
+            currency: nextCurrency,
+            incoterms: nextIncoterms,
+            deliveryLocation: nextDeliveryLocation,
+            deadlineDate: nextDeadlineDate,
+            status: nextStatus,
+            invitedSupplierIds: nextInvitedIds,
+            updatedAt: nowIso,
+          })
+          .where(and(eq(rfqs.id, rfqRow.id), eq(rfqs.organizationId, params.organizationId)));
+
+        if (patch.items !== undefined && Array.isArray(patch.items)) {
+          const orgItems = await tx
+            .select()
+            .from(catalogItems)
+            .where(eq(catalogItems.organizationId, params.organizationId));
+
+          await tx
+            .delete(rfqItems)
+            .where(
+              and(eq(rfqItems.rfqId, rfqRow.id), eq(rfqItems.organizationId, params.organizationId))
+            );
+
+          const itemToken = generateSecureToken(3);
+          const nextItems = patch.items.map((it, idx) => {
+            const sku = typeof it.skuCode === 'string' ? it.skuCode.trim() : '';
+            const desc = String(it.description).trim();
+            const matchedCatalog = orgItems.find(
+              (cat) =>
+                (sku && cat.skuCode.toLowerCase() === sku.toLowerCase()) ||
+                cat.normalizedName === desc.toLowerCase()
+            );
+            return {
+              id: `${rfqRow.id}-item-${idx + 1}-${itemToken}`,
+              organizationId: params.organizationId,
+              rfqId: rfqRow.id,
+              itemId: matchedCatalog?.id ?? null,
+              lineNo: idx + 1,
+              skuCode: sku,
+              description: desc,
+              quantity: Number(it.quantity),
+              uom: typeof it.uom === 'string' && it.uom.trim() ? it.uom.trim() : 'pcs',
+              targetUnitPrice:
+                it.targetUnitPrice !== null &&
+                it.targetUnitPrice !== undefined &&
+                it.targetUnitPrice !== ''
+                  ? Number(it.targetUnitPrice)
+                  : matchedCatalog?.lastAwardedUnitPrice ?? null,
+            };
+          });
+
+          await tx.insert(rfqItems).values(nextItems);
+        }
+
+        const finalItems = await tx
+          .select()
+          .from(rfqItems)
+          .where(and(eq(rfqItems.rfqId, rfqRow.id), eq(rfqItems.organizationId, params.organizationId)))
+          .orderBy(asc(rfqItems.lineNo));
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          entityType: 'rfq',
+          entityId: rfqRow.id,
+          action: 'RFQ_UPDATED',
+          detail: `Updated ${rfqRow.rfqNumber} (${nextTitle}, status: ${nextStatus}).`,
+        });
+
+        return {
+          id: rfqRow.id,
+          rfqNumber: rfqRow.rfqNumber,
+          title: nextTitle,
+          status: nextStatus as Rfq['status'],
+          currency: nextCurrency as Rfq['currency'],
+          incoterms: nextIncoterms,
+          deliveryLocation: nextDeliveryLocation,
+          deadlineDate: nextDeadlineDate,
+          createdBy: rfqRow.createdBy,
+          createdAt: rfqRow.createdAt,
+          updatedAt: nowIso,
+          invitedSupplierIds: nextInvitedIds,
+          items: finalItems.map((it) => ({
+            id: it.id,
+            rfqId: it.rfqId,
+            itemId: it.itemId,
+            lineNo: it.lineNo,
+            skuCode: it.skuCode,
+            description: it.description,
+            quantity: it.quantity,
+            uom: it.uom,
+            targetUnitPrice: it.targetUnitPrice,
+          })),
+        };
+      });
+    } catch (err) {
+      handleDbError(err, 'updateRfq');
+    }
+  }
+
+  async deleteRfq(params: {
+    organizationId: string;
+    rfqId: string;
+    actorUserId: string;
+    actorName: string;
+    actorRole: UserRole;
+  }): Promise<void> {
+    try {
+      await this.db.transaction(async (tx) => {
+        const [rfqRow] = await tx
+          .select()
+          .from(rfqs)
+          .where(and(eq(rfqs.id, params.rfqId), eq(rfqs.organizationId, params.organizationId)))
+          .for('update')
+          .limit(1);
+
+        if (!rfqRow) {
+          throw new StoreError(404, 'RFQ not found.');
+        }
+
+        const existingQuotes = await tx
+          .select({ id: quotations.id })
+          .from(quotations)
+          .where(
+            and(eq(quotations.rfqId, rfqRow.id), eq(quotations.organizationId, params.organizationId))
+          );
+
+        const existingAwards = await tx
+          .select({ id: awards.id })
+          .from(awards)
+          .where(and(eq(awards.rfqId, rfqRow.id), eq(awards.organizationId, params.organizationId)));
+
+        if (existingAwards.length > 0) {
+          throw new StoreError(
+            409,
+            `Cannot delete RFQ ${rfqRow.rfqNumber} because it has ${existingAwards.length} award decision record(s) in the audit trail.`
+          );
+        }
+
+        if (existingQuotes.length > 0) {
+          throw new StoreError(
+            409,
+            `Cannot delete RFQ ${rfqRow.rfqNumber} because ${existingQuotes.length} supplier quotation(s) are attached. Delete the quotations first.`
+          );
+        }
+
+        await tx
+          .delete(rfqs)
+          .where(and(eq(rfqs.id, rfqRow.id), eq(rfqs.organizationId, params.organizationId)));
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          entityType: 'rfq',
+          entityId: rfqRow.id,
+          action: 'RFQ_DELETED',
+          detail: `Deleted RFQ ${rfqRow.rfqNumber} (${rfqRow.title}).`,
+        });
+      });
+    } catch (err) {
+      handleDbError(err, 'deleteRfq');
     }
   }
 
@@ -2604,6 +3588,12 @@ export class PgDataStore {
         )
         .limit(1);
       if (!supRow) throw new StoreError(400, 'Valid supplierId is required.');
+      if (!supRow.isActive) {
+        throw new StoreError(
+          409,
+          `Supplier "${supRow.name}" is archived. Reactivate this supplier before extracting new quotations.`
+        );
+      }
 
       const itemRows = await this.db
         .select()
@@ -4795,6 +5785,175 @@ export class PgDataStore {
       };
     } catch (err) {
       handleDbError(err, 'getStoredDocumentForOrg');
+    }
+  }
+
+  private buildAuditBaseConditions(params: {
+    organizationId: string;
+    entityType?: string;
+    action?: string;
+    q?: string;
+  }) {
+    const conditions = [eq(auditLogs.organizationId, params.organizationId)];
+    if (params.entityType !== undefined && params.entityType !== '') {
+      if (!VALID_AUDIT_ENTITY_TYPES.has(params.entityType as AuditLogEntry['entityType'])) {
+        throw new StoreError(400, 'Invalid audit log entityType filter.');
+      }
+      conditions.push(eq(auditLogs.entityType, params.entityType));
+    }
+    if (params.action !== undefined && params.action.trim() !== '') {
+      conditions.push(eq(auditLogs.action, params.action.trim()));
+    }
+    if (params.q !== undefined && params.q.trim() !== '') {
+      const pattern = `%${escapeSqlLikePattern(params.q.trim())}%`;
+      const searchCond = or(
+        ilike(auditLogs.action, pattern),
+        ilike(auditLogs.detail, pattern),
+        ilike(auditLogs.actorName, pattern),
+        ilike(auditLogs.entityId, pattern)
+      );
+      if (searchCond) conditions.push(searchCond);
+    }
+    return conditions;
+  }
+
+  async queryAuditLogs(params: {
+    organizationId: string;
+    limit?: unknown;
+    cursor?: string;
+    entityType?: string;
+    action?: string;
+    q?: string;
+  }): Promise<AuditLogPageResponse> {
+    try {
+      let limit = 50;
+      if (params.limit !== undefined && params.limit !== '') {
+        const parsed = Number(params.limit);
+        if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed <= 0) {
+          throw new StoreError(400, 'limit must be a positive integer.');
+        }
+        limit = Math.min(100, parsed);
+      }
+
+      const decodedCursor =
+        params.cursor && params.cursor.trim() ? decodeAuditCursor(params.cursor) : null;
+      const baseConditions = this.buildAuditBaseConditions({
+        organizationId: params.organizationId,
+        entityType: params.entityType,
+        action: params.action,
+        q: params.q,
+      });
+
+      const [countRow] = await this.db
+        .select({ count: sql<string>`COUNT(*)` })
+        .from(auditLogs)
+        .where(and(...baseConditions));
+      const totalMatching = Number(countRow?.count ?? 0);
+
+      const pageConditions = [...baseConditions];
+      if (decodedCursor) {
+        const keysetCond = or(
+          lt(auditLogs.createdAt, decodedCursor.createdAt),
+          and(
+            eq(auditLogs.createdAt, decodedCursor.createdAt),
+            lt(auditLogs.id, decodedCursor.id)
+          )
+        );
+        if (keysetCond) pageConditions.push(keysetCond);
+      }
+
+      const rows = await this.db
+        .select()
+        .from(auditLogs)
+        .where(and(...pageConditions))
+        .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+        .limit(limit + 1);
+
+      const hasMore = rows.length > limit;
+      const slice = hasMore ? rows.slice(0, limit) : rows;
+      const last = slice[slice.length - 1];
+      const nextCursor =
+        hasMore && last ? encodeAuditCursor(last.createdAt, last.id) : null;
+
+      return {
+        entries: slice.map((a) => ({
+          id: a.id,
+          actorName: a.actorName,
+          actorRole: a.actorRole as UserRole,
+          entityType: a.entityType as AuditLogEntry['entityType'],
+          entityId: a.entityId,
+          action: a.action,
+          detail: a.detail,
+          createdAt: a.createdAt,
+        })),
+        nextCursor,
+        hasMore,
+        totalMatching,
+        limit,
+      };
+    } catch (err) {
+      handleDbError(err, 'queryAuditLogs');
+    }
+  }
+
+  async exportAuditLogs(params: {
+    organizationId: string;
+    entityType?: string;
+    action?: string;
+    q?: string;
+  }): Promise<AuditLogEntry[]> {
+    try {
+      const baseConditions = this.buildAuditBaseConditions({
+        organizationId: params.organizationId,
+        entityType: params.entityType,
+        action: params.action,
+        q: params.q,
+      });
+
+      const allEntries: AuditLogEntry[] = [];
+      let cursor: { createdAt: string; id: string } | null = null;
+      const BATCH_SIZE = 500;
+
+      while (true) {
+        const batchConditions = [...baseConditions];
+        if (cursor) {
+          const keysetCond = or(
+            lt(auditLogs.createdAt, cursor.createdAt),
+            and(eq(auditLogs.createdAt, cursor.createdAt), lt(auditLogs.id, cursor.id))
+          );
+          if (keysetCond) batchConditions.push(keysetCond);
+        }
+
+        const rows = await this.db
+          .select()
+          .from(auditLogs)
+          .where(and(...batchConditions))
+          .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+          .limit(BATCH_SIZE);
+
+        if (rows.length === 0) break;
+
+        for (const a of rows) {
+          allEntries.push({
+            id: a.id,
+            actorName: a.actorName,
+            actorRole: a.actorRole as UserRole,
+            entityType: a.entityType as AuditLogEntry['entityType'],
+            entityId: a.entityId,
+            action: a.action,
+            detail: a.detail,
+            createdAt: a.createdAt,
+          });
+        }
+
+        if (rows.length < BATCH_SIZE) break;
+        const last = rows[rows.length - 1];
+        cursor = { createdAt: last.createdAt, id: last.id };
+      }
+
+      return allEntries;
+    } catch (err) {
+      handleDbError(err, 'exportAuditLogs');
     }
   }
 }

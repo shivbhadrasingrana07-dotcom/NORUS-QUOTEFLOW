@@ -6,7 +6,7 @@ import multer from 'multer';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { createServer as createViteServer } from 'vite';
-import type { AiTokenUsageTelemetry } from './src/types.ts';
+import type { AiTokenUsageTelemetry, AuditLogEntry } from './src/types.ts';
 import {
   db as defaultDb,
   type DrizzleDb,
@@ -154,6 +154,47 @@ export function validateHttpAppUrl(rawValue: string | undefined | null): string 
   } catch {
     return null;
   }
+}
+
+export function sanitizeCsvCell(value: unknown): string {
+  const raw = value === null || value === undefined ? '' : String(value);
+  const formulaSafe =
+    /^[=+\-@\t\r]/.test(raw) || /^[=+\-@\t\r]/.test(raw.trimStart())
+      ? `'${raw}`
+      : raw;
+  const escaped = formulaSafe.replace(/"/g, '""');
+  return `"${escaped}"`;
+}
+
+export function buildAuditLogsCsv(entries: AuditLogEntry[]): string {
+  const headers = [
+    'id',
+    'createdAt',
+    'actorName',
+    'actorRole',
+    'entityType',
+    'entityId',
+    'action',
+    'detail',
+  ];
+  const rows = [
+    headers.map((h) => sanitizeCsvCell(h)).join(','),
+    ...entries.map((e) =>
+      [
+        e.id,
+        e.createdAt,
+        e.actorName,
+        e.actorRole,
+        e.entityType,
+        e.entityId,
+        e.action,
+        e.detail,
+      ]
+        .map((cell) => sanitizeCsvCell(cell))
+        .join(',')
+    ),
+  ];
+  return `${rows.join('\r\n')}\r\n`;
 }
 
 export function resolveProductionAppUrl(
@@ -1033,11 +1074,143 @@ export async function createApp(options: AppOptions = {}) {
     }
   });
 
+  app.get('/api/demo-workspace/rfqs/:rfqId', requireDemoMode, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      const rfq = demoStore.getRfqById(sessionId, req.params.rfqId);
+      res.json(rfq);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/demo-workspace/rfqs/:rfqId', requireDemoMode, demoMutationRateLimiter, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      const updated = demoStore.updateRfq(sessionId, req.params.rfqId, req.body || {});
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/demo-workspace/rfqs/:rfqId', requireDemoMode, demoMutationRateLimiter, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      demoStore.deleteRfq(sessionId, req.params.rfqId);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.post('/api/demo-workspace/suppliers', requireDemoMode, demoMutationRateLimiter, (req, res, next) => {
     try {
       const sessionId = resolveDemoSessionId(req, res);
       const supplier = demoStore.createSupplier(sessionId, req.body || {});
       res.status(201).json(supplier);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/demo-workspace/suppliers/:supplierId', requireDemoMode, demoMutationRateLimiter, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      const updated = demoStore.updateSupplier(sessionId, req.params.supplierId, req.body || {});
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/demo-workspace/suppliers/:supplierId', requireDemoMode, demoMutationRateLimiter, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      demoStore.deleteSupplier(sessionId, req.params.supplierId);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/demo-workspace/items', requireDemoMode, demoMutationRateLimiter, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      const item = demoStore.createCatalogItem(sessionId, req.body || {});
+      res.status(201).json(item);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/demo-workspace/items/:itemId', requireDemoMode, demoMutationRateLimiter, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      const item = demoStore.updateCatalogItem(sessionId, req.params.itemId, req.body || {});
+      res.json(item);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/demo-workspace/items/:itemId', requireDemoMode, demoMutationRateLimiter, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      demoStore.deleteCatalogItem(sessionId, req.params.itemId);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/demo-workspace/audit-logs', requireDemoMode, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      const strParam = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+      const result = demoStore.queryAuditLogs(sessionId, {
+        limit: strParam(req.query.limit),
+        cursor: strParam(req.query.cursor),
+        entityType: strParam(req.query.entityType),
+        action: strParam(req.query.action),
+        q: strParam(req.query.q),
+      });
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/demo-workspace/audit-logs/export', requireDemoMode, (req, res, next) => {
+    try {
+      const sessionId = resolveDemoSessionId(req, res);
+      const strParam = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+      const rawFormat = (strParam(req.query.format) || 'csv').trim().toLowerCase();
+      if (rawFormat !== 'csv' && rawFormat !== 'json') {
+        return res.status(400).json({ error: 'Unsupported export format. Use "csv" or "json".' });
+      }
+      const entries = demoStore.exportAuditLogs(sessionId, {
+        entityType: strParam(req.query.entityType),
+        action: strParam(req.query.action),
+        q: strParam(req.query.q),
+      });
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (rawFormat === 'json') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="quoteflow-demo-audit-logs.json"');
+        return res.send(
+          JSON.stringify(
+            { exportedAt: new Date().toISOString(), count: entries.length, entries },
+            null,
+            2
+          )
+        );
+      }
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="quoteflow-demo-audit-logs.csv"');
+      return res.send(buildAuditLogsCsv(entries));
     } catch (err) {
       next(err);
     }
@@ -1789,6 +1962,68 @@ export async function createApp(options: AppOptions = {}) {
     }
   );
 
+  app.get(
+    '/api/rfqs/:rfqId',
+    requireAuth,
+    requireOrgAndPermission('workspace:read'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        const rfq = await store.getRfqById(org.id, req.params.rfqId);
+        res.json(rfq);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.patch(
+    '/api/rfqs/:rfqId',
+    requireAuth,
+    requireCsrf,
+    mutationRateLimiter,
+    requireOrgAndPermission('rfq:write'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        const updated = await store.updateRfq({
+          organizationId: org.id,
+          rfqId: req.params.rfqId,
+          actorUserId: req.auth!.user.id,
+          actorName: req.auth!.user.fullName,
+          actorRole: org.role,
+          patch: req.body || {},
+        });
+        res.json(updated);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.delete(
+    '/api/rfqs/:rfqId',
+    requireAuth,
+    requireCsrf,
+    mutationRateLimiter,
+    requireOrgAndPermission('rfq:write'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        await store.deleteRfq({
+          organizationId: org.id,
+          rfqId: req.params.rfqId,
+          actorUserId: req.auth!.user.id,
+          actorName: req.auth!.user.fullName,
+          actorRole: org.role,
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   app.post(
     '/api/suppliers',
     requireAuth,
@@ -1812,6 +2047,53 @@ export async function createApp(options: AppOptions = {}) {
     }
   );
 
+  app.patch(
+    '/api/suppliers/:supplierId',
+    requireAuth,
+    requireCsrf,
+    mutationRateLimiter,
+    requireOrgAndPermission('supplier:write'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        const supplier = await store.updateSupplier({
+          organizationId: org.id,
+          supplierId: req.params.supplierId,
+          actorUserId: req.auth!.user.id,
+          actorName: req.auth!.user.fullName,
+          actorRole: org.role,
+          patch: req.body || {},
+        });
+        res.json(supplier);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.delete(
+    '/api/suppliers/:supplierId',
+    requireAuth,
+    requireCsrf,
+    mutationRateLimiter,
+    requireOrgAndPermission('supplier:write'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        await store.deleteSupplier({
+          organizationId: org.id,
+          supplierId: req.params.supplierId,
+          actorUserId: req.auth!.user.id,
+          actorName: req.auth!.user.fullName,
+          actorRole: org.role,
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   app.post(
     '/api/items',
     requireAuth,
@@ -1823,9 +2105,123 @@ export async function createApp(options: AppOptions = {}) {
         const org = req.auth!.activeOrganization!;
         const item = await store.createCatalogItem({
           organizationId: org.id,
+          actorUserId: req.auth!.user.id,
+          actorName: req.auth!.user.fullName,
+          actorRole: org.role,
           input: req.body || {},
         });
         res.status(201).json(item);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.patch(
+    '/api/items/:itemId',
+    requireAuth,
+    requireCsrf,
+    mutationRateLimiter,
+    requireOrgAndPermission('item:write'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        const item = await store.updateCatalogItem({
+          organizationId: org.id,
+          itemId: req.params.itemId,
+          actorUserId: req.auth!.user.id,
+          actorName: req.auth!.user.fullName,
+          actorRole: org.role,
+          patch: req.body || {},
+        });
+        res.json(item);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.delete(
+    '/api/items/:itemId',
+    requireAuth,
+    requireCsrf,
+    mutationRateLimiter,
+    requireOrgAndPermission('item:write'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        await store.deleteCatalogItem({
+          organizationId: org.id,
+          itemId: req.params.itemId,
+          actorUserId: req.auth!.user.id,
+          actorName: req.auth!.user.fullName,
+          actorRole: org.role,
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.get(
+    '/api/audit-logs',
+    requireAuth,
+    requireOrgAndPermission('workspace:read'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        const strParam = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+        const page = await store.queryAuditLogs({
+          organizationId: org.id,
+          limit: strParam(req.query.limit),
+          cursor: strParam(req.query.cursor),
+          entityType: strParam(req.query.entityType),
+          action: strParam(req.query.action),
+          q: strParam(req.query.q),
+        });
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.json(page);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.get(
+    '/api/audit-logs/export',
+    requireAuth,
+    requireOrgAndPermission('workspace:read'),
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        const strParam = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+        const rawFormat = (strParam(req.query.format) || 'csv').trim().toLowerCase();
+        if (rawFormat !== 'csv' && rawFormat !== 'json') {
+          return res.status(400).json({ error: 'Unsupported export format. Use "csv" or "json".' });
+        }
+        const entries = await store.exportAuditLogs({
+          organizationId: org.id,
+          entityType: strParam(req.query.entityType),
+          action: strParam(req.query.action),
+          q: strParam(req.query.q),
+        });
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        if (rawFormat === 'json') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Disposition', 'attachment; filename="quoteflow-audit-logs.json"');
+          return res.send(
+            JSON.stringify(
+              { exportedAt: new Date().toISOString(), count: entries.length, entries },
+              null,
+              2
+            )
+          );
+        }
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="quoteflow-audit-logs.csv"');
+        return res.send(buildAuditLogsCsv(entries));
       } catch (err) {
         next(err);
       }

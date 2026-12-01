@@ -127,11 +127,14 @@ export const suppliers = pgTable(
     phoneWhatsapp: text('phone_whatsapp').notNull().default(''),
     defaultPaymentTerms: text('default_payment_terms').notNull().default('Net 30 Days'),
     categories: jsonb('categories').$type<string[]>().notNull().default([]),
+    isActive: boolean('is_active').notNull().default(true),
+    archivedAt: text('archived_at'),
     createdAt: text('created_at').notNull(),
   },
   (table) => [
     index('suppliers_org_idx').on(table.organizationId),
     index('suppliers_org_name_idx').on(table.organizationId, table.name),
+    index('suppliers_org_active_idx').on(table.organizationId, table.isActive),
   ]
 );
 
@@ -416,7 +419,14 @@ export const auditLogs = pgTable(
     detail: text('detail').notNull(),
     createdAt: text('created_at').notNull(),
   },
-  (table) => [index('audit_logs_org_created_idx').on(table.organizationId, table.createdAt)]
+  (table) => [
+    index('audit_logs_org_created_idx').on(table.organizationId, table.createdAt),
+    index('audit_logs_org_created_id_idx').on(
+      table.organizationId,
+      sql`${table.createdAt} DESC`,
+      sql`${table.id} DESC`
+    ),
+  ]
 );
 
 export const rateLimitBuckets = pgTable('rate_limit_buckets', {

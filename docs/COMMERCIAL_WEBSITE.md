@@ -55,3 +55,10 @@
 - `src/components/public/PublicContactPage.tsx` — `/contact` accessible inquiry form with honest delivery UI states.
 - `src/components/public/PublicTrustLegalPages.tsx` — `/privacy`, `/terms`, `/refund-policy`, `/security` review drafts.
 - `src/components/public/PublicSiteRouter.tsx` — Unified router wrapper used in both `src/App.tsx` and SSR verification tests.
+
+---
+
+## 4. Automated & Browser E2E Verification (`Task 035` CI Integration)
+- **Unit & SSR Coverage (`tests/publicWebsiteTask028.test.ts`):** Verifies canonical path matching, `<title>`/`<meta name="description">` per route, `GET /api/public/config` safe boolean exposure, and `POST /api/public/contact` field validation, honeypot rejection, and rate limiting.
+- **Headless Chromium E2E (`tests/browserPublicWebsiteE2E.mjs`):** Wired into `.github/workflows/ci.yml` (`browser-e2e` job via `node --import tsx tests/browserPublicWebsiteE2E.mjs`) reusing the production `dist/` bundle. Verifies all public routes (`/`, `/product`, `/features`, `/pricing`, `/demo`, `/contact`, `/privacy`, `/terms`, `/refund-policy`, `/security`) across desktop (`1440x900`) and mobile (`390x844`) viewports with zero horizontal overflow, review-draft legal disclosures, `/demo` sandbox gating, and `/contact` inquiry submission with zero console or page errors.
+

@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   Mail,
+  Pencil,
   ShieldCheck,
   Trash2,
   Upload,
@@ -19,17 +20,22 @@ import {
   CatalogItem,
   CostBasis,
   OrganizationSettings,
+  OrganizationUsageSummary,
   Quotation,
   QuotationLine,
   Rfq,
   Supplier,
 } from '../types.ts';
-import { formatDateShort, formatMoney, rfqStatusLabel } from '../lib/format.ts';
+import { formatBytesDisplay, formatDateShort, formatMoney, formatUtcDateTime, rfqStatusLabel } from '../lib/format.ts';
 import { exportComparativeStatementExcel, exportComparativeStatementPdf } from '../lib/exporters.ts';
 import { isLineQuantitySufficient } from '../lib/awardValidation.ts';
 import { rankQuotations } from '../lib/ranking.ts';
+import { ApiRequestError } from '../lib/apiError.ts';
 import { ExtractionReviewPane } from './ExtractionReviewPane.tsx';
 import { ComparisonMatrixPane } from './ComparisonMatrixPane.tsx';
+import { ConfirmModal } from './ConfirmModal.tsx';
+import { RfqEditModal, RfqEditPayload } from './RfqEditModal.tsx';
+import { computeUsageThresholds } from './UsageQuotaPanel.tsx';
 
 export type RfqTab = 'overview' | 'upload' | 'review' | 'compare' | 'approval';
 
@@ -77,6 +83,9 @@ interface RfqWorkspaceProps {
   emailVerified?: boolean;
   onResendVerification?: () => Promise<void> | void;
   resendingVerification?: boolean;
+  usageSummary?: OrganizationUsageSummary | null;
+  onUpdateRfq?: (rfqId: string, patch: RfqEditPayload) => Promise<void>;
+  onDeleteRfq?: (rfqId: string) => Promise<void>;
 }
 
 export function RfqWorkspace({
@@ -105,13 +114,28 @@ export function RfqWorkspace({
   emailVerified = true,
   onResendVerification,
   resendingVerification = false,
+  usageSummary = null,
+  onUpdateRfq,
+  onDeleteRfq,
 }: RfqWorkspaceProps) {
+  const activeSuppliers = suppliers.filter((s) => s.isActive !== false);
+  const usageThresholds = !demoMode ? computeUsageThresholds(usageSummary) : null;
+  const canMutateRfq = demoMode || ['owner', 'admin', 'buyer'].includes(settings.activeUserRole);
+
   const [basis, setBasis] = useState<CostBasis>('landed');
   const [copiedInvite, setCopiedInvite] = useState(false);
 
+  // RFQ edit / delete modal state
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deletingRfq, setDeletingRfq] = useState(false);
+  const [deleteRfqError, setDeleteRfqError] = useState<string | null>(null);
+
   // Upload state
   const [uploadSupplierId, setUploadSupplierId] = useState<string>(
-    rfq.invitedSupplierIds[0] || suppliers[0]?.id || ''
+    rfq.invitedSupplierIds.find((id) => activeSuppliers.some((s) => s.id === id)) ||
+      activeSuppliers[0]?.id ||
+      ''
   );
   const [uploadMode, setUploadMode] = useState<'file' | 'email'>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
@@ -154,8 +178,28 @@ export function RfqWorkspace({
     setAwardError(null);
     setUploadError(null);
     setShowRevisionForm(false);
-    setUploadSupplierId(rfq.invitedSupplierIds[0] || suppliers[0]?.id || '');
+    setEditModalOpen(false);
+    setDeleteModalOpen(false);
+    setDeleteRfqError(null);
+    const activeSet = new Set(suppliers.filter((s) => s.isActive !== false).map((s) => s.id));
+    const defaultSup =
+      rfq.invitedSupplierIds.find((id) => activeSet.has(id)) ||
+      suppliers.find((s) => s.isActive !== false)?.id ||
+      '';
+    setUploadSupplierId(defaultSup);
   }, [rfq.id]);
+
+  // Keep uploadSupplierId pointing to an active supplier if suppliers list changes
+  useEffect(() => {
+    const activeList = suppliers.filter((s) => s.isActive !== false);
+    if (!uploadSupplierId || !activeList.some((s) => s.id === uploadSupplierId)) {
+      const nextSup =
+        rfq.invitedSupplierIds.find((id) => activeList.some((s) => s.id === id)) ||
+        activeList[0]?.id ||
+        '';
+      setUploadSupplierId(nextSup);
+    }
+  }, [suppliers, rfq.invitedSupplierIds, uploadSupplierId]);
 
   // Clear stale draft award simulation if underlying quote numbers/verification change
   useEffect(() => {
@@ -239,9 +283,38 @@ export function RfqWorkspace({
       onSelectQuote(created.id);
       onChangeTab('review');
     } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Extraction failed.');
+      if (
+        err instanceof ApiRequestError &&
+        (err.status === 429 ||
+          err.code === 'MONTHLY_EXTRACTION_QUOTA_EXCEEDED' ||
+          err.code === 'STORAGE_QUOTA_EXCEEDED')
+      ) {
+        setUploadError(
+          `${err.message}${
+            err.code === 'MONTHLY_EXTRACTION_QUOTA_EXCEEDED'
+              ? ' Review quota resets in Organizations.'
+              : ''
+          }`
+        );
+      } else {
+        setUploadError(err instanceof Error ? err.message : 'Extraction failed.');
+      }
     } finally {
       setExtracting(false);
+    }
+  };
+
+  const handleConfirmDeleteRfq = async () => {
+    if (!onDeleteRfq || deletingRfq) return;
+    setDeleteRfqError(null);
+    try {
+      setDeletingRfq(true);
+      await onDeleteRfq(rfq.id);
+      setDeleteModalOpen(false);
+    } catch (err) {
+      setDeleteRfqError(err instanceof Error ? err.message : 'Unable to delete RFQ.');
+    } finally {
+      setDeletingRfq(false);
     }
   };
 
@@ -436,7 +509,30 @@ export function RfqWorkspace({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {canMutateRfq && onUpdateRfq && (
+            <button
+              type="button"
+              onClick={() => setEditModalOpen(true)}
+              className="px-3 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] whitespace-nowrap flex items-center gap-1.5"
+            >
+              <Pencil className="w-3.5 h-3.5 text-[#0F4C81]" />
+              <span>Edit RFQ</span>
+            </button>
+          )}
+          {canMutateRfq && onDeleteRfq && (
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteRfqError(null);
+                setDeleteModalOpen(true);
+              }}
+              className="px-3 py-2 text-xs font-medium text-[#DC2626] bg-white border border-[#FECACA] rounded-lg hover:bg-[#FEF2F2] whitespace-nowrap flex items-center gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete RFQ</span>
+            </button>
+          )}
           <button
             onClick={() => {
               void exportComparativeStatementExcel({
@@ -610,6 +706,51 @@ export function RfqWorkspace({
               </div>
             )}
 
+            {!demoMode && usageSummary && usageThresholds && (usageThresholds.anyExhausted || usageThresholds.anyWarning) && (
+              <div
+                data-testid="upload-quota-banner"
+                className={`p-3 rounded-md border text-xs flex items-start gap-2 ${
+                  usageThresholds.anyExhausted
+                    ? 'bg-[#FEF2F2] border-[#FECACA] text-[#DC2626]'
+                    : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold">
+                    {usageThresholds.anyExhausted
+                      ? 'Workspace quota exhausted (0 remaining): '
+                      : 'Approaching workspace quota (>=80% used): '}
+                  </span>
+                  {usageThresholds.extractionsExhausted && (
+                    <span>
+                      Monthly AI extraction allowance is 0 remaining until{' '}
+                      <span className="font-mono">{formatUtcDateTime(usageSummary.resetAt)}</span>.{' '}
+                    </span>
+                  )}
+                  {!usageThresholds.extractionsExhausted && usageThresholds.extractionsWarning && (
+                    <span>
+                      {usageThresholds.extractionPct}% of monthly extractions used (
+                      <span className="font-mono tabular-nums">{usageSummary.extractions.remaining}</span>{' '}
+                      remaining).{' '}
+                    </span>
+                  )}
+                  {usageThresholds.storageExhausted && (
+                    <span>Document storage quota is full.</span>
+                  )}
+                  {!usageThresholds.storageExhausted && usageThresholds.storageWarning && (
+                    <span>
+                      {usageThresholds.storagePct}% of document storage used (
+                      <span className="font-mono tabular-nums">
+                        {formatBytesDisplay(usageSummary.storage.remainingBytes)}
+                      </span>{' '}
+                      remaining).
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {uploadError && (
               <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-md">
                 {uploadError}
@@ -625,11 +766,15 @@ export function RfqWorkspace({
                 onChange={(e) => setUploadSupplierId(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-[#E2E8F0] rounded-md bg-white"
               >
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.city})
-                  </option>
-                ))}
+                {activeSuppliers.length === 0 ? (
+                  <option value="">No active suppliers available</option>
+                ) : (
+                  activeSuppliers.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.city})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 
@@ -700,14 +845,21 @@ export function RfqWorkspace({
 
             <button
               type="submit"
-              disabled={extracting || extractionBlockedByUnverifiedEmail}
+              disabled={
+                extracting ||
+                extractionBlockedByUnverifiedEmail ||
+                activeSuppliers.length === 0 ||
+                (!demoMode && Boolean(usageThresholds?.anyExhausted))
+              }
               className="w-full py-2.5 text-sm font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0A365C] disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {extractionBlockedByUnverifiedEmail
                 ? 'Verify Email Required for Extraction'
+                : !demoMode && usageThresholds?.anyExhausted
+                ? 'Quota Limit Reached'
                 : extracting
-                  ? 'Extracting & Normalizing...'
-                  : 'Extract & Normalize Quotation'}
+                ? 'Extracting & Normalizing...'
+                : 'Extract & Normalize Quotation'}
             </button>
           </form>
 
@@ -1297,6 +1449,35 @@ export function RfqWorkspace({
           </div>
         </div>
       )}
+
+      {editModalOpen && onUpdateRfq && (
+        <RfqEditModal
+          rfq={rfq}
+          suppliers={suppliers}
+          hasQuotes={quotes.length > 0}
+          hasPendingAward={Boolean(pendingAward)}
+          hasApprovedAward={Boolean(approvedAward)}
+          onClose={() => setEditModalOpen(false)}
+          onSave={onUpdateRfq}
+        />
+      )}
+
+      <ConfirmModal
+        open={deleteModalOpen}
+        title={`Delete ${rfq.rfqNumber}?`}
+        description={`This permanently removes RFQ ${rfq.rfqNumber} (${rfq.title}) and its Bill of Materials. RFQs with attached quotations or award decisions cannot be deleted.`}
+        confirmLabel="Delete RFQ"
+        tone="danger"
+        busy={deletingRfq}
+        error={deleteRfqError}
+        onConfirm={handleConfirmDeleteRfq}
+        onClose={() => {
+          if (!deletingRfq) {
+            setDeleteModalOpen(false);
+            setDeleteRfqError(null);
+          }
+        }}
+      />
     </div>
   );
 }

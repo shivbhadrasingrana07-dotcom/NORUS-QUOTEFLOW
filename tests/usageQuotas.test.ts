@@ -1464,6 +1464,7 @@ test(
         storageProvider: srv.storageProvider,
         localStorageDir: srv.storageDir,
       });
+      assert.notEqual(maint1.skippedBecauseLocked, true);
       assert.ok((maint1.releasedExpiredReservations ?? 0) >= 1);
 
       const [expAfter] = await db
@@ -1488,6 +1489,7 @@ test(
         storageProvider: srv.storageProvider,
         localStorageDir: srv.storageDir,
       });
+      assert.notEqual(maint2.skippedBecauseLocked, true);
       assert.equal(maint2.releasedExpiredReservations, 0);
 
       // Clean up active synthetic test reservation before final assertion

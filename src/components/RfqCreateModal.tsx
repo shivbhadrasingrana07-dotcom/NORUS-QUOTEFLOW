@@ -33,11 +33,12 @@ export function RfqCreateModal({
   const [currency, setCurrency] = useState<'INR' | 'USD' | 'GBP' | 'EUR'>(defaultCurrency);
   const [incoterms, setIncoterms] = useState('FOR Destination');
   const [deliveryLocation, setDeliveryLocation] = useState('MIDC Chakan Phase II, Pune');
+  const activeSuppliers = suppliers.filter((s) => s.isActive !== false);
   const [deadlineDate, setDeadlineDate] = useState(
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
   );
   const [invitedSupplierIds, setInvitedSupplierIds] = useState<string[]>(
-    suppliers.slice(0, 3).map((s) => s.id)
+    activeSuppliers.slice(0, 3).map((s) => s.id)
   );
   const [pasteBoxOpen, setPasteBoxOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
@@ -221,13 +222,15 @@ export function RfqCreateModal({
             <div className="text-xs font-medium text-[#475569] mb-2">
               Target Suppliers ({invitedSupplierIds.length} selected)
             </div>
-            {suppliers.length === 0 ? (
+            {activeSuppliers.length === 0 ? (
               <div className="px-3 py-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-md text-xs text-[#475569]">
-                No suppliers added yet. You can create this RFQ now and add suppliers from the Suppliers tab before uploading quotes.
+                {suppliers.length === 0
+                  ? 'No suppliers added yet. Add a supplier from the Suppliers tab before uploading quotes.'
+                  : 'All suppliers are archived. Reactivate a supplier from the Suppliers tab before uploading quotes.'}
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {suppliers.map((s) => (
+                {activeSuppliers.map((s) => (
                   <label
                     key={s.id}
                     className="flex items-center gap-2.5 px-3 py-2 border border-[#E2E8F0] rounded-md text-xs cursor-pointer hover:bg-[#F8FAFC]"
