@@ -1,11 +1,11 @@
 # NORUS QUOTEFLOW — Software Directory, Community & Social Submission Package
 
-**Task:** Task 031 — Global Marketplace Distribution Preparation  
-**Important Rule:** Do **not** submit external directories (`SaaSHub`, `AlternativeTo`, `BetaList`, `G2`, `Capterra`, `GetApp`, `Software Advice`, `Show HN`) until the prerequisite domain, isolated public demo sandbox, and legal updates in `docs/GLOBAL_MARKETPLACE_MATRIX.md` are verified live. Owned developer/media assets (`GitHub`, `YouTube`) can be updated/prepared first upon explicit authorization.
+**Task:** Task 031 (Prepared) · Updated in Task 032 — Launch Asset Completion  
+**Important Rule:** Do **not** submit external directories (`SaaSHub`, `AlternativeTo`, `BetaList`, `G2`, `Capterra`, `GetApp`, `Software Advice`, `Show HN`) until the prerequisite domain, isolated public demo sandbox, and legal updates in `docs/GLOBAL_MARKETPLACE_MATRIX.md` are verified live. Local `README.md` and `docs/YOUTUBE_DEMO_PACKAGE.md` are now prepared; remote GitHub push/settings and YouTube video upload still require explicit manual execution.
 
 ---
 
-## 1. GitHub Repository & README Improvement Plan (`Submit / Update Now` Upon Push Approval)
+## 1. GitHub Repository & README Status (`README.md` Updated in Task 032; Push/Settings Pending Authorization)
 
 ### Copy-Ready Repository Description (`194` chars / limit `350`)
 > Pre-PO supplier quotation intelligence for manufacturing buyers: multi-format PDF/Excel/WhatsApp quote extraction, deterministic arithmetic checks, landed-cost normalization, and CS approval exports.
@@ -13,11 +13,11 @@
 ### Recommended GitHub Topics
 `procurement` · `manufacturing` · `rfq` · `supply-chain` · `quotation-management` · `b2b-saas` · `landed-cost` · `typescript` · `react` · `postgresql`
 
-### Concrete `README.md` Improvement Recommendations (Verified Against Current Code)
-1. **Fix Table Count Drift (`README.md:32`):** Update `"17 relational tables"` to `"21 relational tables"` (reflecting `0002_usage_quotas_and_tokens.sql` + `0003_storage_deletion_outbox.sql` added in Tasks 024–025) and cite migrations `0000`–`0003` in Quick Start.
-2. **Add Public Website & Demo Boundary Section:** Document Task 028's public website routes (`/`, `/product`, `/features`, `/pricing`, `/demo`, `/contact`, draft `/privacy`, `/terms`, `/refund-policy`, `/security`) and clarify how `DEMO_MODE=true` routes `/` vs. `DEMO_MODE=false`.
-3. **Add Verified UI Screenshots (2–3 Images):** Embed clean PNG captures of `Extraction Review` (Arithmetic Gate) and `Compare Matrix` from `DEMO-RFQ-2026-101` so technical visitors grasp the workflow in 5 seconds.
-4. **Add "Current Scope & Non-Goals" Block:** Clearly state Pre-PO focus (no automated ERP PO sync, no vendor portal, draft legal policies, unvalidated pricing hypotheses) so evaluators trust the engineering documentation.
+### Status of `README.md` Improvements (Completed Locally in Task 032)
+1. **Table Count Drift Resolved:** Updated `"17 relational tables"` -> **`"21 relational tables"`** (`src/db/schema.ts`) and documented migrations `0000`–`0003` in Quick Start.
+2. **Public Website & Demo Boundary Documented:** Added Task 028 public routes (`/`, `/product`, `/features`, `/pricing`, `/demo`, `/contact`, draft `/privacy`, `/terms`, `/refund-policy`, `/security`) and explicit `DEMO_MODE` synthetic-data warning.
+3. **Screenshots / Walkthrough Instructions Added:** Documented exact `DEMO-RFQ-2026-101` walkthrough steps and cross-referenced `docs/YOUTUBE_DEMO_PACKAGE.md` (local PNG captures recommended before pushing).
+4. **Current Scope & Limitations Added:** Explicitly documented Pre-PO focus, no live ERP/Tally API sync, no vendor portal, draft legal pages, non-SOC2 status, and `[UNVALIDATED]` pricing hypotheses.
 
 ---
 
@@ -30,6 +30,7 @@
   > NORUS QUOTEFLOW helps small and medium manufacturing teams turn messy supplier quotations (PDFs, Excel sheets, CSVs, images, and pasted emails or WhatsApp messages) into audit-verified Comparative Statements before raising a PO. It pairs AI-assisted data extraction with a deterministic arithmetic gate (`Qty × Rate`), normalizes UOMs, GST/VAT creditability, freight, packing, and FX into net landed cost, enforces written justifications for Non-L1 or split awards, and exports 4-sheet Excel workbooks and Landscape A4 PDFs.
 - **Competitors / Alternatives to List (Mandatory for SaaSHub Queue Priority):**
   `Precoro`, `Procurify`, `Odoo Purchase`, `Zoho Books`, `Fairmarkit`, `Microsoft Excel` *(manual comparative statements)*
+- **Pricing / Accuracy Disclosure Note for SaaSHub Fields:** If SaaSHub requests pricing tiers, state `"Early-access hypothesis from ₹2,999/mo (unvalidated; free pilot available)"` rather than presenting unvalidated pricing as settled GA rates, and do not enter unverified `% accuracy` or SOC 2 claims.
 
 ---
 
@@ -43,6 +44,7 @@
 - **Description (`ZERO URLs, emails, or phone numbers inside text`):**
   > NORUS QUOTEFLOW standardizes supplier quotation comparison for small and medium manufacturing companies before a Purchase Order is created. Buyers upload vendor PDFs, spreadsheets, scanned images, or pasted email and WhatsApp quotes without requiring suppliers to log into a vendor portal. A side-by-side audit workbench pairs extracted line items with source previews and blocks verification whenever printed vendor totals fail deterministic arithmetic checks. The calculation engine normalizes unit conversions, tax-inclusive versus tax-exclusive pricing, recoverable GST or VAT, pro-rata freight and packing charges, and multi-currency rates into Base Ex-Tax, Landed Cost, and Gross Payable rankings. Buyers can simulate line-level split awards, require written Non-L1 justifications for management approval, track historical item prices, and export multi-sheet formula-driven Excel files and landscape PDF Comparative Statements.
 - **Tags:** `procurement`, `rfq`, `quotation-comparison`, `manufacturing`, `landed-cost`, `purchasing`, `b2b`
+- **Disclosure & Field Guard:** Keep body strictly link-free/email-free per AlternativeTo guidelines; avoid claiming live ERP/Tally API sync or third-party certifications; mark any entered pricing as provisional/pilot-stage.
 - **Post-Approval Action:** Link QUOTEFLOW via *"Suggest Alternatives"* on `Precoro`, `Procurify`, `Odoo`, and `Zoho Procurement` pages.
 
 ---
@@ -100,14 +102,16 @@ Explore the sample walkthrough or request a fictional-data demo at: [Live Domain
 
 ---
 
-## 6. YouTube Channel & Video Description (`Submit / Record Now` Using Fictional `DEMO_MODE` Data)
+## 6. YouTube Channel & Video Description (`Prepared in Full — Record & Upload Manually`)
 
-- **Channel Name:** `NORUS QUOTEFLOW` (Brand Account linked under authorized Google governance)
-- **Video Title:** `NORUS QUOTEFLOW Demo: Compare Supplier PDF, Excel & WhatsApp Quotes by Landed Cost (Sample RFQ)`
-- **Video Description:**
-  > Walkthrough of NORUS QUOTEFLOW using fictional sample valve & flange data (DEMO-RFQ-2026-101). See how manufacturing buyers ingest mixed supplier formats, catch arithmetic mismatches before approval, normalize packs/freight/GST into landed cost, simulate split awards, and export a 4-sheet formula Excel Comparative Statement.
+> Full 90-second storyboard, word-for-word narration script, thumbnail design brief, timestamps, and tags are documented in **[docs/YOUTUBE_DEMO_PACKAGE.md](YOUTUBE_DEMO_PACKAGE.md)**.
+
+- **Channel Name:** `NORUS QUOTEFLOW` (Brand Account linked under authorized adult Google governance)
+- **Video Title (`84` chars):** `NORUS QUOTEFLOW Demo: Compare Supplier PDF, Excel & WhatsApp Quotes by Landed Cost`
+- **Video Description Summary:**
+  > Walkthrough of NORUS QUOTEFLOW using fictional sample valve & flange data (`DEMO-RFQ-2026-101`). See how manufacturing buyers ingest mixed supplier formats, catch arithmetic mismatches before approval, normalize packs/freight/GST into landed cost, simulate split awards, and export a 4-sheet formula Excel Comparative Statement.
   >
-  > Note: All vendor names and figures shown in this walkthrough are fictional sample fixtures. QUOTEFLOW is a Pre-PO decision-support tool requiring human buyer verification and exports Comparative Statements for PO release in existing Tally/ERP systems.
+  > Note: All vendor names and figures shown in this walkthrough (`Meridian Industrial Demo Works (Sample)`) are synthetic sample fixtures in `DEMO_MODE`. QUOTEFLOW is a Pre-PO decision-support tool requiring human buyer verification and exports Comparative Statements for PO release in existing Tally/ERP systems.
 
 ---
 

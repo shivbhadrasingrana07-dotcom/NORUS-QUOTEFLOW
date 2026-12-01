@@ -1,7 +1,7 @@
 # NORUS QUOTEFLOW — Product Hunt Launch Package
 
-**Task:** Task 031 — Global Marketplace Distribution Preparation  
-**Current Status:** **PREPARE NEXT (DO NOT LAUNCH TODAY)** — Blocked until custom domain (`APP_URL`), isolated public `DEMO_MODE` interactive sandbox URL (or frictionless signup), finalized `/privacy`, `/terms`, `/refund-policy` (removing `REVIEW DRAFT` banners), working Resend `/contact`, and gallery/video assets are live.
+**Task:** Task 031 (Prepared) · Updated in Task 032 — Launch Asset Completion  
+**Current Status:** **PREPARE NEXT (DO NOT LAUNCH TODAY)** — Blocked until custom domain (`APP_URL`), isolated public `DEMO_MODE` interactive sandbox URL (or frictionless signup), finalized `/privacy`, `/terms`, `/refund-policy` (removing `REVIEW DRAFT` banners), working Resend `/contact`, and gallery/YouTube video assets (`docs/YOUTUBE_DEMO_PACKAGE.md`) are live.
 
 ---
 
@@ -10,7 +10,7 @@
 Before scheduling a `12:01 AM PT` launch in the Product Hunt Maker dashboard:
 - [ ] **Custom Domain + Instant Access Live:** Destination URL resolves on custom domain (no preview URLs, no waitlist-only dead ends) and lets visitors either launch the isolated public `DEMO_MODE` sandbox immediately or request/start a working evaluation smoothly.
 - [ ] **Personal Maker Profile Ready:** Real founder/maker account (real name, photo, bio, prior authentic community comments/activity; never a brand/bot account).
-- [ ] **Visual Assets Complete:** `240×240`+ square icon, `3–5` high-resolution `1270×760` gallery screenshots (`docs/MARKETPLACE_LISTING_PACKAGE.md`), and `90s` YouTube/Loom walkthrough video embedded.
+- [ ] **Visual Assets Complete:** `240×240`+ square icon, `3–5` high-resolution `1270×760` gallery screenshots (`docs/MARKETPLACE_LISTING_PACKAGE.md`), and `90s` YouTube walkthrough video recorded per `docs/YOUTUBE_DEMO_PACKAGE.md` embedded.
 - [ ] **Anti-Solicitation Rule Verified:** All launch announcements strictly invite readers to **check out the product and share honest feedback**—**never** ask for upvotes, run upvote groups, or offer upvote incentives.
 - [ ] **24-Hour Launch Day Availability:** Maker (with adult business oversight for commercial inquiries) available to reply quickly to comments throughout the `12:01 AM PT` – `11:59 PM PT` launch day.
 
@@ -23,7 +23,7 @@ Before scheduling a `12:01 AM PT` launch in the Product Hunt Maker dashboard:
   `Supplier quotation intelligence for manufacturing buyers`
 - **Launch Link:** `https://<custom-domain>/` *(paired with direct interactive demo link `/demo` once isolated sandbox is live)*
 - **Topics / Tags (Select `3–4`):** `SaaS`, `Productivity`, `Artificial Intelligence`, `B2B` *(or `Operations` / `Manufacturing` if available in tag picker)*
-- **Pricing Field:** `Paid` / `Contact for Pilot` *(link directly to `/pricing` clearly showing unvalidated early-access tiers & free 14-day pilot availability)*
+- **Pricing Field:** `Paid` / `Free Pilot` *(link directly to `/pricing` clearly flagging `[UNVALIDATED HYPOTHESIS]` early-access tiers `₹2,999` / `₹7,999` / `₹18,999` — `tokenCostVerified: false` — plus free 14-day pilot availability; no active online checkout)*
 
 ### Gallery Summary Description (`<= 260` chars)
 > Turn messy supplier PDFs, Excel files, emails, and WhatsApp quotes into audit-verified landed-cost comparisons. Built for manufacturing buyers: mandatory arithmetic checks, UOM/freight/GST normalization, split-award simulation, and Excel/PDF Comparative Statements.

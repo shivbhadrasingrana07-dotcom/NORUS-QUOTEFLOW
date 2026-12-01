@@ -1,7 +1,7 @@
 # NORUS QUOTEFLOW — Master Marketplace Listing & Media Package
 
-**Task:** Task 031 — Global Marketplace Distribution Preparation  
-**Strict Accuracy Guarantee:** Every claim, capability, currency, tax regime, and workflow boundary below reflects **only code currently implemented** in the NORUS QUOTEFLOW repository (`server.ts`, `server/normalization.ts`, `server/geminiExtractor.ts`, `src/lib/ranking.ts`, `src/lib/awardValidation.ts`, `src/lib/exporters.ts`, `src/components/public/`).  
+**Task:** Task 031 (Prepared) · Updated in Task 032 — Launch Asset Completion  
+**Strict Accuracy Guarantee:** Every claim, capability, currency, tax regime, and workflow boundary below reflects **only code currently implemented** in the NORUS QUOTEFLOW repository (`server.ts`, `server/normalization.ts`, `server/geminiExtractor.ts`, `src/lib/ranking.ts`, `src/lib/awardValidation.ts`, `src/lib/exporters.ts`, `src/components/public/`, `src/db/schema.ts` — **21** PostgreSQL tables).  
 **Positioning Rule:** Position NORUS QUOTEFLOW strictly as **procurement quotation intelligence and commercial decision software for manufacturing companies**—never as a generic AI chatbot and never claiming to replace procurement professionals.
 
 ---
@@ -87,15 +87,15 @@ Small and medium manufacturers regularly collect 3–5 competing supplier quotat
 
 ---
 
-## 7. Pricing Presentation (Explicitly Marked Unvalidated)
+## 7. Pricing Presentation (Explicitly Marked Unvalidated `[UNVALIDATED HYPOTHESIS]`)
 
-> **Mandatory Disclosure on All Public Listings:** All prices below are **proposed early-access pricing hypotheses** subject to live pilot validation and AI token-cost calibration (`isUnvalidatedHypothesis: true`). Self-serve online checkout is **not yet active**.
+> **Mandatory Disclosure on All Public Listings:** All prices, international USD equivalents, and monthly quota thresholds below are **unvalidated early-access hypotheses** (`isUnvalidatedHypothesis: true`, `tokenCostVerified: false`) subject to live pilot validation and real Gemini token-cost measurement (`docs/PRICING_VALIDATION_PLAN.md`, `docs/UNIT_ECONOMICS_VALIDATION.md`). Self-serve online checkout is **not yet active**.
 
-| Plan Hypothesis | Proposed Monthly Price (India Hypothesis) | AI Extractions / Month | Private Storage | Target Fit |
+| Plan Hypothesis | Proposed Monthly Price (India Hypothesis — Unvalidated) | AI Extractions / Month | Private Storage | Target Fit |
 | :--- | :---: | :---: | :---: | :--- |
-| **Starter** *(Hypothesis)* | `₹2,999 / month` *(est. ~$35–$49 intl hypothesis)* | `60` | `5 GiB` | Single-plant small machine shop / engineering unit |
-| **Pro** *(Hypothesis)* | `₹7,999 / month` *(est. ~$99–$119 intl hypothesis)* | `250` | `25 GiB` | Active SME manufacturer with buyer + approver workflow |
-| **Business** *(Hypothesis)* | `₹18,999 / month` *(est. ~$225–$249 intl hypothesis)* | `800` | `100 GiB` | High-volume or multi-plant procurement team |
+| **Starter** `[UNVALIDATED]` | `₹2,999 / month` *(unvalidated est. ~$35–$49 intl hypothesis)* | `60` | `5 GiB` | Single-plant small machine shop / engineering unit |
+| **Pro** `[UNVALIDATED]` | `₹7,999 / month` *(unvalidated est. ~$99–$119 intl hypothesis)* | `250` | `25 GiB` | Active SME manufacturer with buyer + approver workflow |
+| **Business** `[UNVALIDATED]` | `₹18,999 / month` *(unvalidated est. ~$225–$249 intl hypothesis)* | `800` | `100 GiB` | High-volume or multi-plant procurement team |
 
 *(Controlled 14-day assisted evaluation pilots are `$0` / `₹0` once staging/governance gates pass.)*
 
@@ -113,13 +113,15 @@ Small and medium manufacturers regularly collect 3–5 competing supplier quotat
 
 ## 9. Demo Video Storyboard (`90 Seconds` — Strictly `DEMO_MODE` Fictional Data)
 
+> Full production script, exact UI clicks, thumbnail brief, chapters, and disclosure block are maintained in **[docs/YOUTUBE_DEMO_PACKAGE.md](YOUTUBE_DEMO_PACKAGE.md)**.
+
 | Time | Screen / Action (`DEMO-RFQ-2026-101`) | Voiceover / On-Screen Caption |
 | :---: | :--- | :--- |
 | **0:00–0:12** | Show side-by-side clutter: PDF (`Northstar_Demo`), `.xlsx` (`Vanguard`), and WhatsApp/Email text (`Crestline`) -> switch to `NORUS QUOTEFLOW` `Overview & BOM`. | *"Manufacturing buyers waste hours turning PDFs, Excel files, and WhatsApp quotes into an approval sheet. Here's how NORUS QUOTEFLOW structures Pre-PO comparisons using sample data."* |
 | **0:12–0:32** | Open `Extraction Review` on `Vanguard_Demo_Commercial_Offer.xlsx` -> highlight red `Arithmetic Verification Gate` (`80 × 115 != 10,400`) and disabled `Mark Quote Verified` button; fix line & verify. | *"Instead of blindly trusting AI extraction, QUOTEFLOW links each field to its source cell or PDF highlight and blocks verification when supplier math doesn't add up."* |
 | **0:32–0:52** | Open `Compare Matrix` -> toggle `Base Ex-Tax` vs `Landed Cost` vs `Gross Payable` -> show `Pack (20 pcs)` normalized to per-piece + freight/P&F/GST ITC + excluded incomplete quote (`REGRET`). | *"Different units, GST-included vs. extra rates, freight, and incomplete bids are normalized automatically—keeping incomplete quotes out of L1."* |
-| **0:52–1:12** | Toggle `Split-Award Simulator` -> click `Proceed with Split Award` -> show `Approval & Export` mandatory Non-L1 / alternate-spec checkboxes + `Approve Award & Update Price Memory`. | *"Simulate split awards, record mandatory Non-L1 justifications, and capture Approver sign-off that updates Item Price Memory."* |
-| **1:12–1:30** | Click `Download Multi-Sheet CS Excel (with Formulas)` + `CS Archive & Audit` view + closing end-card (`norus...` domain once live). | *"Export a formula-backed Excel or A4 PDF Comparative Statement for PO entry in Tally or ERP, with every edit logged."* |
+| **0:52–1:10** | Toggle `Split-Award Simulator` -> click `Proceed with Split Award` -> show `Approval & Export` mandatory Non-L1 / alternate-spec checkboxes + `Approve Award & Update Price Memory`. | *"Simulate split awards, record mandatory Non-L1 justifications, and capture Approver sign-off that updates Item Price Memory."* |
+| **1:10–1:30** | Click `Download Multi-Sheet CS Excel (with Formulas)` + `CS Archive & Audit` view + closing end-card (`norus...` domain once live). | *"Export a formula-backed Excel or A4 PDF Comparative Statement for PO entry in Tally or ERP, with every edit logged."* |
 
 ---
 
