@@ -119,7 +119,7 @@ export interface OrganizationInvitation {
   organizationId: string;
   email: string;
   role: UserRole;
-  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  status: 'pending' | 'sending' | 'delivery_failed' | 'accepted' | 'revoked' | 'expired';
   expiresAt: string;
   createdAt: string;
 }

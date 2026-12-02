@@ -176,7 +176,12 @@ export async function runScheduledMaintenance(params: {
     const pendingExpired = await params.db
       .select({ id: invitations.id })
       .from(invitations)
-      .where(and(eq(invitations.status, 'pending'), lte(invitations.expiresAt, now)))
+      .where(
+        and(
+          inArray(invitations.status, ['pending', 'delivery_failed']),
+          lte(invitations.expiresAt, now)
+        )
+      )
       .limit(batchSize);
 
     if (pendingExpired.length > 0) {
@@ -194,7 +199,7 @@ export async function runScheduledMaintenance(params: {
       .from(invitations)
       .where(
         and(
-          inArray(invitations.status, ['expired', 'revoked']),
+          inArray(invitations.status, ['expired', 'revoked', 'delivery_failed']),
           lt(invitations.expiresAt, invCutoff)
         )
       )

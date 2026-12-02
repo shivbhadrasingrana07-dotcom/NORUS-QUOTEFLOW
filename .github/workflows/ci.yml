@@ -57,105 +57,54 @@ jobs:
       - name: Install dependencies (strict lockfile validation)
         run: npm ci
 
-      - name: Apply, rollback, and re-apply PostgreSQL migrations
+      - name: Apply, verify idempotency, rollback, and re-apply consolidated PostgreSQL migrations
         env:
           PGPASSWORD: ci_test_password
         run: |
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0000_illegal_major_mapleleaf.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity_preflight.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity_rollback.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0002_usage_quotas_and_tokens.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0002_usage_quotas_and_tokens_rollback.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0002_usage_quotas_and_tokens.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0003_storage_deletion_outbox.sql
+          npm run db:migrate:schema -- --apply
+          npm run db:migrate:schema -- --apply
+          npm run db:migrate:schema -- --status
+          npm run db:migrate:schema -- --rollback-to=0000 --confirm-destructive-rollback
+          npm run db:migrate:schema -- --status
           psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -c "
             DO \$\$
-            DECLARE missing_count integer;
+            DECLARE recorded_cnt integer;
+            DECLARE col_count integer;
             BEGIN
-              IF to_regclass('public.storage_deletion_outbox') IS NULL THEN
-                RAISE EXCEPTION 'Expected table storage_deletion_outbox after applying 0003';
+              SELECT COUNT(*) INTO recorded_cnt FROM public.schema_migrations;
+              IF recorded_cnt <> 1 THEN
+                RAISE EXCEPTION 'Expected only 0000 in schema_migrations after rollback to 0000 (found %)', recorded_cnt;
               END IF;
-              SELECT COUNT(*) INTO missing_count
-              FROM (VALUES
-                ('storage_deletion_outbox_pkey'),
-                ('storage_del_outbox_status_retry_idx'),
-                ('storage_del_outbox_org_status_idx'),
-                ('storage_del_outbox_doc_uidx')
-              ) AS expected(idx_name)
-              WHERE to_regclass('public.' || expected.idx_name) IS NULL;
-              IF missing_count > 0 THEN
-                RAISE EXCEPTION 'Missing % expected index(es) on storage_deletion_outbox after applying 0003', missing_count;
-              END IF;
-            END \$\$;
-          "
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0003_storage_deletion_outbox_rollback.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -c "
-            DO \$\$
-            BEGIN
               IF to_regclass('public.storage_deletion_outbox') IS NOT NULL THEN
-                RAISE EXCEPTION 'Expected storage_deletion_outbox to be dropped after 0003 rollback';
+                RAISE EXCEPTION 'Expected storage_deletion_outbox to be dropped after rollback to 0000';
               END IF;
-            END \$\$;
-          "
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0003_storage_deletion_outbox.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0004_supplier_archival_and_audit_index.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -c "
-            DO \$\$
-            DECLARE missing_count integer;
-            DECLARE col_count integer;
-            BEGIN
-              IF to_regclass('public.storage_deletion_outbox') IS NULL THEN
-                RAISE EXCEPTION 'Expected table storage_deletion_outbox after applying 0003';
-              END IF;
-              SELECT COUNT(*) INTO col_count
-              FROM information_schema.columns
-              WHERE table_schema = 'public'
-                AND table_name = 'suppliers'
-                AND column_name IN ('is_active', 'archived_at');
-              IF col_count <> 2 THEN
-                RAISE EXCEPTION 'Expected is_active and archived_at on suppliers after applying 0004 (found %)', col_count;
-              END IF;
-              SELECT COUNT(*) INTO missing_count
-              FROM (VALUES
-                ('suppliers_org_active_idx'),
-                ('audit_logs_org_created_id_idx')
-              ) AS expected(idx_name)
-              WHERE to_regclass('public.' || expected.idx_name) IS NULL;
-              IF missing_count > 0 THEN
-                RAISE EXCEPTION 'Missing % expected index(es) after applying 0004', missing_count;
-              END IF;
-            END \$\$;
-          "
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0004_supplier_archival_and_audit_index_rollback.sql
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -c "
-            DO \$\$
-            DECLARE col_count integer;
-            BEGIN
               SELECT COUNT(*) INTO col_count
               FROM information_schema.columns
               WHERE table_schema = 'public'
                 AND table_name = 'suppliers'
                 AND column_name IN ('is_active', 'archived_at');
               IF col_count <> 0 THEN
-                RAISE EXCEPTION 'Expected is_active and archived_at to be dropped after 0004 rollback';
-              END IF;
-              IF to_regclass('public.audit_logs_org_created_id_idx') IS NOT NULL OR to_regclass('public.suppliers_org_active_idx') IS NOT NULL THEN
-                RAISE EXCEPTION 'Expected 0004 indexes to be dropped after rollback';
+                RAISE EXCEPTION 'Expected suppliers archival columns to be dropped after rollback to 0000';
               END IF;
             END \$\$;
           "
-          psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -f drizzle/0004_supplier_archival_and_audit_index.sql
+          npm run db:migrate:schema -- --apply
+          npm run db:migrate:schema -- --status
           psql -h 127.0.0.1 -U postgres -d quoteflow_test -v ON_ERROR_STOP=1 -c "
             DO \$\$
             DECLARE
               missing_tables integer;
               missing_indexes integer;
               col_count integer;
+              recorded_cnt integer;
             BEGIN
+              SELECT COUNT(*) INTO recorded_cnt FROM public.schema_migrations WHERE version IN ('0000','0001','0002','0003','0004');
+              IF recorded_cnt <> 5 THEN
+                RAISE EXCEPTION 'Expected 5 schema_migrations ledger entries (0000..0004), found %', recorded_cnt;
+              END IF;
               SELECT COUNT(*) INTO missing_tables
               FROM (VALUES
+                ('schema_migrations'),
                 ('users'), ('organizations'), ('organization_memberships'), ('invitations'), ('sessions'),
                 ('suppliers'), ('catalog_items'), ('price_history'), ('rfqs'), ('rfq_items'),
                 ('stored_documents'), ('quotations'), ('quotation_lines'), ('awards'), ('award_allocations'),
@@ -270,3 +219,72 @@ jobs:
       - name: Upload E2E server logs on failure
         if: failure()
         run: cat /tmp/norus-e2e-server.log || true
+
+  prod-csp-pg-e2e:
+    runs-on: ubuntu-latest
+    needs: verify
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: quoteflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d quoteflow_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      NODE_ENV: production
+      CSP_MODE: enforce
+      DEMO_MODE: 'false'
+      FIREBASE_CHECK_REVOKED: 'true'
+      APP_URL: http://127.0.0.1:3000
+      PORT: '3000'
+      SQL_HOST: 127.0.0.1
+      SQL_PORT: '5432'
+      SQL_USER: postgres
+      SQL_PASSWORD: ci_test_password
+      SQL_DB_NAME: quoteflow_test
+      SQL_SSL: 'false'
+      TEST_SQL_HOST: 127.0.0.1
+      TEST_SQL_PORT: '5432'
+      TEST_SQL_USER: postgres
+      TEST_SQL_PASSWORD: ci_test_password
+      TEST_SQL_DB_NAME: quoteflow_test
+      TEST_SQL_SSL: 'false'
+      SESSION_SECRET: ci-prod-csp-e2e-session-secret-0123456789abcdef0123456789abcdef
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies (strict lockfile validation)
+        run: npm ci
+
+      - name: Install Playwright Chromium for production CSP browser E2E
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Apply consolidated PostgreSQL migrations
+        run: |
+          npm run db:migrate:schema -- --apply
+          npm run db:migrate:schema -- --status
+
+      - name: Build production frontend bundle
+        run: npm run build
+
+      - name: Run PostgreSQL 16 production-mode enforced CSP browser smoke
+        run: node --import tsx tests/browserProdCspPG16E2E.mjs

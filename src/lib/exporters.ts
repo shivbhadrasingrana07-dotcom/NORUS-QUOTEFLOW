@@ -370,8 +370,11 @@ export function buildComparativeStatementWorkbook(params: {
       const l = rk.quotation.lines.find(
         (ql) => ql.rfqItemId === item.id && ql.matchStatus !== 'unmapped'
       );
-      if (!l || l.matchStatus === 'not_quoted' || l.normalizedUnitLanded === null) {
+      if (!l || l.matchStatus === 'not_quoted') {
         return 'NOT QUOTED';
+      }
+      if (l.normalizedUnitLanded === null) {
+        return 'INVALID';
       }
       return l.normalizedUnitLanded;
     });

@@ -24,7 +24,7 @@ import {
   ExtractionServiceError,
   parseSpreadsheetBufferIsolated,
 } from './geminiExtractor.ts';
-import { recomputeQuotation } from './normalization.ts';
+import { recomputeQuotation, validateQuotationDiscounts } from './normalization.ts';
 import { AwardValidationError, validateAwardSubmission } from '../src/lib/awardValidation.ts';
 import { decodeAuditCursor, encodeAuditCursor, StoreError } from './pgStore.ts';
 
@@ -2248,17 +2248,23 @@ export class DemoWorkspaceStore {
         item.priceHistory.some((h) => h.supplierId === existing.id)
     );
 
-    if (hasQuote || hasAlloc || hasPriceHistory) {
+    const referencingRfqs = session.workspace.rfqs.filter((r) =>
+      r.invitedSupplierIds.includes(existing.id)
+    );
+
+    if (hasQuote || hasAlloc || hasPriceHistory || referencingRfqs.length > 0) {
+      const rfqPreview = referencingRfqs
+        .slice(0, 3)
+        .map((r) => r.rfqNumber)
+        .join(', ');
       throw new DemoStoreError(
-        `Cannot permanently delete supplier "${existing.name}" because it is referenced by quotations, award allocations, or price history. Archive the supplier instead.`,
+        `Cannot permanently delete supplier "${existing.name}" because it is referenced by ${
+          referencingRfqs.length > 0
+            ? `active RFQ invitation(s) (${rfqPreview}), `
+            : ''
+        }quotations, award allocations, or price history. Archive the supplier instead.`,
         409
       );
-    }
-
-    for (const r of session.workspace.rfqs) {
-      if (r.invitedSupplierIds.includes(existing.id)) {
-        r.invitedSupplierIds = r.invitedSupplierIds.filter((id) => id !== existing.id);
-      }
     }
 
     session.workspace.suppliers.splice(idx, 1);
@@ -2508,12 +2514,27 @@ export class DemoWorkspaceStore {
     };
   }
 
+  *streamAuditLogs(
+    sessionId: string,
+    params: { entityType?: string; action?: string; q?: string; batchSize?: number }
+  ): Generator<AuditLogEntry[], void, unknown> {
+    const session = this.getOrCreateSession(sessionId);
+    const matched = this.filterSortedDemoAuditLogs(session, params);
+    const batchSize = Math.max(1, Math.min(500, params.batchSize ?? 500));
+    for (let i = 0; i < matched.length; i += batchSize) {
+      yield structuredClone(matched.slice(i, i + batchSize));
+    }
+  }
+
   exportAuditLogs(
     sessionId: string,
     params: { entityType?: string; action?: string; q?: string }
   ): AuditLogEntry[] {
-    const session = this.getOrCreateSession(sessionId);
-    return structuredClone(this.filterSortedDemoAuditLogs(session, params));
+    const entries: AuditLogEntry[] = [];
+    for (const batch of this.streamAuditLogs(sessionId, params)) {
+      entries.push(...batch);
+    }
+    return entries;
   }
 
   getExtractionContext(sessionId: string, rfqId: string, supplierId: string): {
@@ -2703,6 +2724,20 @@ export class DemoWorkspaceStore {
       updatedRaw.missingFreightWarning = body.missingFreightWarning;
     }
 
+    if (
+      body.freightCharges !== undefined ||
+      body.packingForwarding !== undefined ||
+      body.otherCharges !== undefined ||
+      body.globalDiscount !== undefined ||
+      body.exchangeRateToRfq !== undefined ||
+      body.taxIncludedInRates !== undefined
+    ) {
+      const discountError = validateQuotationDiscounts(updatedRaw);
+      if (discountError) {
+        throw new DemoStoreError(discountError, 400);
+      }
+    }
+
     const recomputed = recomputeQuotation(updatedRaw, rfq);
     session.workspace.quotations[idx] = recomputed;
     this.addAudit(session, {
@@ -2792,6 +2827,11 @@ export class DemoWorkspaceStore {
           next.lineTotalQuoted = n;
         }
       }
+      if (body.discountAmount !== undefined) {
+        const n = Number(body.discountAmount);
+        if (!Number.isFinite(n) || n < 0) throw new DemoStoreError('discountAmount cannot be negative.', 400);
+        next.discountAmount = n;
+      }
       if (typeof body.taxCreditable === 'boolean') {
         next.taxCreditable = body.taxCreditable;
       }
@@ -2813,10 +2853,36 @@ export class DemoWorkspaceStore {
       return next;
     });
 
-    const recomputed = recomputeQuotation(
-      { ...q, isVerified: false, verifiedBy: null, verifiedAt: null, lines: nextLines },
-      rfq
-    );
+    const editedLine = nextLines[lineIdx];
+    if (
+      editedLine.matchStatus !== 'not_quoted' &&
+      editedLine.quotedQty !== null &&
+      editedLine.quotedUnitRate !== null &&
+      editedLine.discountAmount > editedLine.quotedQty * editedLine.quotedUnitRate + 1e-6 &&
+      (body.discountAmount !== undefined ||
+        body.quotedQty !== undefined ||
+        body.quotedUnitRate !== undefined)
+    ) {
+      throw new DemoStoreError(
+        `Line "${editedLine.rawDescription}" discount exceeds qty × quoted unit rate.`,
+        400
+      );
+    }
+
+    const nextQuoteRaw: Quotation = {
+      ...q,
+      isVerified: false,
+      verifiedBy: null,
+      verifiedAt: null,
+      lines: nextLines,
+    };
+    const prevDiscountValid = validateQuotationDiscounts(q) === null;
+    const nextDiscountError = validateQuotationDiscounts(nextQuoteRaw);
+    if (nextDiscountError && (prevDiscountValid || body.discountAmount !== undefined)) {
+      throw new DemoStoreError(nextDiscountError, 400);
+    }
+
+    const recomputed = recomputeQuotation(nextQuoteRaw, rfq);
     session.workspace.quotations[qIdx] = recomputed;
     this.addAudit(session, {
       actorName: DEMO_USER.fullName,
@@ -2857,6 +2923,10 @@ export class DemoWorkspaceStore {
     this.assertQuotationMutable(session, q.id);
 
     const recomputed = recomputeQuotation(q, rfq);
+    const discountError = validateQuotationDiscounts(recomputed);
+    if (discountError) {
+      throw new DemoStoreError(discountError, 422);
+    }
     if (recomputed.lines.some((l) => !l.mathValid)) {
       throw new DemoStoreError(
         'Cannot verify quotation while arithmetic discrepancies remain on one or more lines.',

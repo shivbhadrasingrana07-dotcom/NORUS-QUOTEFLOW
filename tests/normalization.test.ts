@@ -251,25 +251,56 @@ test('recomputeQuotation detects printed line total mismatch and clears isVerifi
   assert.equal(out.parseStatus, 'needs_review');
 });
 
-test('recomputeQuotation handles FOC (0-base) lines, globalDiscount clamping, fractional UOM, and invalid numbers', () => {
+test('recomputeQuotation rejects excess global/line discounts without negative landed costs and reconciles valid discounts', () => {
   const rfq = makeRfq();
   const baseQuote = makeQuote();
 
-  // Case 1: 0-base lines split overhead equally and clamp negative total to 0
-  const focQuote = makeQuote({
+  // Case 1: Excess globalDiscount (> subtotal + overheads) flags mathValid=false and sets normalizedUnitLanded=null without clamping negative totals
+  const excessGlobal = makeQuote({
     freightCharges: 200,
     globalDiscount: 500,
+    isVerified: true,
     lines: [
       { ...baseQuote.lines[0], quotedUnitRate: 0, lineTotalQuoted: 0, uomConversionFactor: 0.5 },
       { ...baseQuote.lines[1], quotedUnitRate: 0, lineTotalQuoted: 0 },
     ],
   });
-  const focOut = recomputeQuotation(focQuote, rfq);
-  assert.equal(focOut.totalLandedCost, 0);
-  assert.equal(focOut.totalGrossPayable, 0);
-  assert.equal(focOut.lines[0].allocatedOverhead, -150);
+  const excessOut = recomputeQuotation(excessGlobal, rfq);
+  assert.equal(excessOut.totalLandedCost, -300);
+  assert.equal(excessOut.totalGrossPayable, -300);
+  assert.equal(excessOut.lines[0].allocatedOverhead, 0);
+  assert.equal(excessOut.lines[0].normalizedUnitLanded, null);
+  assert.equal(excessOut.lines[0].mathValid, false);
+  assert.equal(excessOut.isVerified, false);
 
-  // Case 2: negative rate or tax > 100 triggers mathValid: false without throwing
+  // Case 2: Valid globalDiscount exceeding overheads only (40,000 + 500 - 2,000 = 38,500) reconciles cleanly
+  const validDiscQuote = makeQuote({
+    freightCharges: 500,
+    globalDiscount: 2000, // netOverhead = -1500, subtotalBase = 40000 -> totalLanded = 38500
+    isVerified: true,
+  });
+  const validDiscOut = recomputeQuotation(validDiscQuote, rfq);
+  assert.equal(validDiscOut.totalLandedCost, 38500);
+  assert.equal(validDiscOut.lines[0].allocatedOverhead, -750);
+  assert.equal(validDiscOut.lines[1].allocatedOverhead, -750);
+  assert.equal(validDiscOut.lines[0].normalizedUnitLanded, 38.5); // 19250 / 500
+  assert.equal(validDiscOut.lines[1].normalizedUnitLanded, 1925); // 19250 / 10
+  assert.equal(validDiscOut.isVerified, true);
+
+  // Case 3: Line discount exceeding qty * rate fails mathValid
+  const excessLineDisc = makeQuote({
+    isVerified: true,
+    lines: [
+      { ...baseQuote.lines[0], discountAmount: 25000, lineTotalQuoted: 0 },
+      baseQuote.lines[1],
+    ],
+  });
+  const excessLineOut = recomputeQuotation(excessLineDisc, rfq);
+  assert.equal(excessLineOut.lines[0].mathValid, false);
+  assert.equal(excessLineOut.lines[0].normalizedUnitLanded, null);
+  assert.equal(excessLineOut.isVerified, false);
+
+  // Case 4: negative rate or tax > 100 triggers mathValid: false without throwing
   const badQuote = makeQuote({
     lines: [
       { ...baseQuote.lines[0], quotedUnitRate: -10 },

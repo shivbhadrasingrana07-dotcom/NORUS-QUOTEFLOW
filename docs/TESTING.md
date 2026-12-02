@@ -1,6 +1,6 @@
 # Testing Guide
 
-NORUS QUOTEFLOW uses Node.js's built-in test runner (`node:test` + `node:assert/strict`) executed via a two-phase wrapper (`scripts/run-tests.mjs` -> `tsx --test`), plus headless Chromium browser automation in `tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`, and `tests/browserPublicWebsiteE2E.mjs`.
+NORUS QUOTEFLOW uses Node.js's built-in test runner (`node:test` + `node:assert/strict`) executed via a two-phase wrapper (`scripts/run-tests.mjs` -> `tsx --test`), plus headless Chromium browser automation in `tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`, `tests/browserPublicWebsiteE2E.mjs`, and `tests/browserProdCspPG16E2E.mjs`.
 
 ## Running Tests & Operational Verification
 
@@ -12,10 +12,10 @@ npm test
 npm run build
 ```
 **Two-Phase Test Execution (`scripts/run-tests.mjs`):**
-- **Phase 1 (Parallel Isolated Suites):** Runs the `13` isolated unit, HTTP, normalization, exporter, public-website, and per-org database test suites concurrently.
-- **Phase 2 (Serialized Shared-DB Maintenance Suites):** Runs `tests/opsAndMonitoring.test.ts`, `tests/usageQuotas.test.ts`, and `tests/task025PrePilotBlockers.test.ts` serially (`--test-concurrency=1`) because all three invoke global `runScheduledMaintenance` against shared `quoteflow_test` under PostgreSQL advisory lock `842910384721`.
+- **Phase 1 (Parallel Isolated Suites):** Runs the `14` isolated unit, HTTP, normalization, exporter, hardening, public-website, and per-org database test suites concurrently.
+- **Phase 2 (Serialized Shared-DB Maintenance Suites):** Runs `tests/migrationRunner.test.ts`, `tests/opsAndMonitoring.test.ts`, `tests/usageQuotas.test.ts`, and `tests/task025PrePilotBlockers.test.ts` serially (`--test-concurrency=1`) so consolidated migration rollback/re-apply tests and global `runScheduledMaintenance` tests against shared `quoteflow_test` do not collide.
 
-**Disposable Test Database Guard (`tests/_helpers.ts`):** All PostgreSQL integration tests refuse Unix socket/`/cloudsql/` hosts, managed Cloud SQL (`cloud_sql_development_database`), production/staging names (`prod`, `production`, `staging`, `postgres`), and live `SQL_HOST`+`SQL_DB_NAME` overlap (except `NODE_ENV=test` local CI loopback hosts `127.0.0.1`/`localhost`/`::1`/`postgres` targeting `*_test`/`*-test` databases). Live database tests run **only** when `TEST_DATABASE_URL` or `TEST_SQL_*` points to a disposable PostgreSQL test database; when unset, PG-dependent tests skip explicitly while unit and demo isolation tests execute normally. In CI (`.github/workflows/ci.yml`), a temporary PostgreSQL 16 service (`quoteflow_test`) runs `0000` -> `0001` preflight + apply/rollback/re-apply -> `0002` apply/rollback/re-apply -> `0003` apply/verify/rollback/re-apply -> `0004_supplier_archival_and_audit_index.sql` apply, column/index verification (`suppliers.is_active`, `suppliers.archived_at`, `suppliers_org_active_idx`, `audit_logs_org_created_id_idx`), `0004` rollback/drop verification, re-apply, and 21-table verification before running `npm test`.
+**Disposable Test Database Guard (`tests/_helpers.ts`):** All PostgreSQL integration tests refuse Unix socket/`/cloudsql/` hosts, managed Cloud SQL (`cloud_sql_development_database`), production/staging names (`prod`, `production`, `staging`, `postgres`), and live `SQL_HOST`+`SQL_DB_NAME` overlap (except `NODE_ENV=test` local CI loopback hosts `127.0.0.1`/`localhost`/`::1`/`postgres` targeting `*_test`/`*-test` databases). Live database tests run **only** when `TEST_DATABASE_URL` or `TEST_SQL_*` points to a disposable PostgreSQL test database; when unset, PG-dependent tests skip explicitly while unit and demo isolation tests execute normally. In CI (`.github/workflows/ci.yml`), the `verify` job spins up `postgres:16-alpine` (`quoteflow_test`) and runs `npm run db:migrate:schema -- --apply`, idempotency re-apply, `--rollback-to=0000 --confirm-destructive-rollback`, re-apply, `schema_migrations` + 21-table SQL verification, and `npm test`; a follow-up `prod-csp-pg-e2e` job provisions a fresh `postgres:16-alpine` instance, runs `npm run db:migrate:schema -- --apply`, starts `NODE_ENV=production` + `CSP_MODE=enforce` + `DEMO_MODE=false` + mock S3, and executes `tests/browserProdCspPG16E2E.mjs` in Chromium.
 
 ### Headless Browser E2E (`browserE2E.mjs`, `browserAuthInvitationE2E.mjs`, & `browserPublicWebsiteE2E.mjs`)
 Executed automatically in CI's isolated `browser-e2e` job (`DEMO_MODE=true`, `DISABLE_HMR=true`, zero database credentials):
@@ -38,16 +38,17 @@ One test in `tests/extractionValidation.test.ts` (`Live Gemini API extraction sm
 RUN_LIVE_GEMINI_TESTS=true GEMINI_API_KEY="your-key" npm test
 ```
 
-## Latest Verification Scope (Task 035 — CI Stabilization, P1 Product Completion & Public Website E2E)
-- **VERIFIED (Local Sandbox Execution — Task 035):**
+## Latest Verification Scope (Task 037 — Pre-Pilot Hardening, Consolidated Migration Runner & PG16 Production CSP Smoke)
+- **VERIFIED (Local Sandbox Execution — Task 037):**
   - `npm run lint` (`tsc --noEmit`): Passed with `0` errors.
-  - `npm test`: `107` total across `16` test files (`88` passing, `0` failing, `19` skipped: `18` disposable PostgreSQL 16 tests + `1` live Gemini smoke test), verified cleanly via `scripts/run-tests.mjs`.
+  - `npm test`: `122` total subtests across `18` `.test.ts` files (`101` passing, `0` failing, `21` skipped: `20` disposable PostgreSQL 16 integration tests + `1` live Gemini smoke test) via `scripts/run-tests.mjs`.
   - `npm run build` (`vite build`): Succeeded (`1983` modules transformed cleanly).
-  - **Headless Chromium Browser E2E:** Passed locally for all three CI browser suites (`tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`, and `node --import tsx tests/browserPublicWebsiteE2E.mjs` covering desktop `1440x900` + mobile `390x844` overflow checks across all public routes) plus Task 035 interactive Playwright UI verification covering Demo CRUD/archival, 40-item Reports keyset pagination/CSV export, and authenticated quota/usage banners with `0` console/page errors.
-- **CI PIPELINE (`0004` + Two-Phase Runner + `browserPublicWebsiteE2E.mjs` Wired; Remote Run Pending Push Authorization):**
-  - `.github/workflows/ci.yml` executes `0000`–`0004` migrations/rollbacks on `postgres:16-alpine`, `npm test` via `scripts/run-tests.mjs`, and all three Chromium E2E suites. Remote execution of Task 035 changes awaits explicit push authorization.
+  - **Headless Chromium Browser E2E:** Passed locally for `tests/browserE2E.mjs` (`DEMO_MODE=true`), `tests/browserAuthInvitationE2E.mjs`, and `node --import tsx tests/browserPublicWebsiteE2E.mjs`.
+  - **Refusal Guard Check:** Verified `tests/browserProdCspPG16E2E.mjs` fails fast and refuses execution cleanly when no disposable `TEST_SQL_*` / `TEST_DATABASE_URL` test database is configured.
+- **CI PIPELINE (Consolidated Migrations + `prod-csp-pg-e2e` Wired; Remote Run Pending Push):**
+  - `.github/workflows/ci.yml` executes `npm run db:migrate:schema -- --apply` / rollback / re-apply on `postgres:16-alpine`, `npm test` via `scripts/run-tests.mjs`, the `browser-e2e` job (`browserE2E.mjs`, `browserAuthInvitationE2E.mjs`, `browserPublicWebsiteE2E.mjs`), and the new `prod-csp-pg-e2e` job (`tests/browserProdCspPG16E2E.mjs`).
 - **BLOCKED / SKIPPED in Current Container (Requires External PostgreSQL 16 / Live API Key / External Infra):**
-  - Local disposable PostgreSQL 16 (`18` skipped PG tests across `authAndMultiTenancy`, `e2eWorkflow`, `opsAndMonitoring`, `apiAndDb`, `objectStorageAndRateLimit`, `usageQuotas`, `authSecurityTask021`, `authSecurityTask023`, `task025PrePilotBlockers`, and `task035P1Completion`) and live Gemini API smoke test (`1` skipped test in `tests/extractionValidation.test.ts`). Managed Cloud SQL was intentionally never connected or mutated.
+  - Local disposable PostgreSQL 16 (`20` skipped PG subtests across `12` test files including `migrationRunner.test.ts` and `task037Hardening.test.ts`, plus `browserProdCspPG16E2E.mjs` and live `apply-pg-migrations.ts` DDL runs) and live Gemini API smoke test (`1` skipped test in `tests/extractionValidation.test.ts`). Managed Cloud SQL was intentionally never connected or mutated.
 
 ### `xlsx@0.18.5` Replacement Regression Gate (Verified in Task 013)
 All four regression gates passed after uninstalling `xlsx@0.18.5`:
@@ -79,3 +80,6 @@ All four regression gates passed after uninstalling `xlsx@0.18.5`:
 | `tests/authSecurityTask021.test.ts` | Task 021 unit, HTTP & Disposable PG *(PG skipped when unset)*: `requireVerifiedEmail`, RBAC & demo isolation, HMAC-keyed IP-prefix email rate limits, `Retry-After`, and non-enumeration |
 | `tests/authSecurityTask023.test.ts` | Task 023 unit, concurrency, HTTP & Disposable PG *(PG skipped when unset)*: atomic `verifyEmailByToken`/`resetPasswordByToken`, IPv4 `/24` & IPv6 `/64` prefixing, `RATE_LIMIT_HMAC_SECRET`, `FIREBASE_CHECK_REVOKED`, and unverified extraction guard |
 | `tests/task025PrePilotBlockers.test.ts` | Task 025 unit, transactional PG mock, HTTP, SSR & Disposable PG *(Phase 2 serialized)*: Google `409` pre-hijack guard, resilient email errors, concurrent single-winner invitation redemption, `storage_deletion_outbox`, and retry UX |
+| `tests/migrationRunner.test.ts` | Consolidated PG migration runner unit & gated PG16 suite *(Phase 2 serialized)*: manifest order/SHA-256 checks, `schema_migrations` ledger, idempotency, advisory lock contention, partial/checksum drift blocking, `--baseline`, `0001` preflight blockers, and rollback/re-apply |
+| `tests/task037Hardening.test.ts` | Task 037 hardening unit, HTTP & gated PG16 suite: streaming `audit-logs/export` (`>1000` rows, CSV formula neutralization, disconnect abort, mid-stream failure, `400` format), `resend-verification` & invite `502` / `delivery_failed` / `/retry`, rate-limit `429` + bucket isolation, `deleteSupplier` active-RFQ `409` guard, and excess discount validation + `INVALID` matrix labels |
+| `tests/browserProdCspPG16E2E.mjs` | *(CI PG16 `prod-csp-pg-e2e` job)* Chromium verification against real PG16 + `NODE_ENV=production` + `CSP_MODE=enforce` + `DEMO_MODE=false` + mock S3: verifies enforced CSP (`securitypolicyviolation` negative control), HSTS, `/api/health/ready`, register -> email verification -> login -> supplier/RFQ PG16 reload persistence with `0` unexpected CSP/console errors |

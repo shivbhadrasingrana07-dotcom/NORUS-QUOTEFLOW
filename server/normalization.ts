@@ -12,17 +12,110 @@ function isFiniteNonNeg(n: number | null | undefined): n is number {
   return typeof n === 'number' && Number.isFinite(n) && n >= 0;
 }
 
+function computeActiveLineLocalTotals(
+  line: QuotationLine,
+  taxIncludedInRates: boolean
+): { lineBaseLocal: number; lineTaxLocal: number; lineGrossLocal: number } | null {
+  if (
+    line.matchStatus === 'not_quoted' ||
+    line.quotedQty === null ||
+    line.quotedUnitRate === null ||
+    !Number.isFinite(line.quotedQty) ||
+    line.quotedQty <= 0 ||
+    !Number.isFinite(line.quotedUnitRate) ||
+    line.quotedUnitRate < 0 ||
+    !Number.isFinite(line.discountAmount) ||
+    line.discountAmount < 0 ||
+    !Number.isFinite(line.taxRatePct) ||
+    line.taxRatePct < 0 ||
+    line.taxRatePct > 100 ||
+    !Number.isFinite(line.uomConversionFactor) ||
+    line.uomConversionFactor <= 0
+  ) {
+    return null;
+  }
+
+  const qty = line.quotedQty;
+  const rate = line.quotedUnitRate;
+  const disc = line.discountAmount || 0;
+  if (disc > qty * rate + 1e-6) {
+    return null;
+  }
+
+  const taxPct = line.taxRatePct || 0;
+  const rawNet = Math.max(0, qty * rate - disc);
+  if (taxIncludedInRates) {
+    const lineGrossLocal = rawNet;
+    const lineBaseLocal = lineGrossLocal / (1 + taxPct / 100);
+    const lineTaxLocal = lineGrossLocal - lineBaseLocal;
+    return { lineBaseLocal, lineTaxLocal, lineGrossLocal };
+  }
+  const lineBaseLocal = rawNet;
+  const lineTaxLocal = lineBaseLocal * (taxPct / 100);
+  const lineGrossLocal = lineBaseLocal + lineTaxLocal;
+  return { lineBaseLocal, lineTaxLocal, lineGrossLocal };
+}
+
+export function validateQuotationDiscounts(quote: Quotation): string | null {
+  const fx =
+    typeof quote.exchangeRateToRfq === 'number' &&
+    Number.isFinite(quote.exchangeRateToRfq) &&
+    quote.exchangeRateToRfq > 0
+      ? quote.exchangeRateToRfq
+      : 1;
+
+  let subtotalBase = 0;
+  for (const line of quote.lines) {
+    if (line.matchStatus === 'not_quoted' || line.quotedQty === null || line.quotedUnitRate === null) {
+      continue;
+    }
+    const qty = line.quotedQty;
+    const rate = line.quotedUnitRate;
+    const disc = line.discountAmount || 0;
+    if (
+      Number.isFinite(qty) &&
+      qty > 0 &&
+      Number.isFinite(rate) &&
+      rate >= 0 &&
+      Number.isFinite(disc) &&
+      disc >= 0 &&
+      disc > qty * rate + 1e-6
+    ) {
+      return `Line "${line.rawDescription}" discount (${round2(disc)}) exceeds qty × unit rate (${round2(qty * rate)}).`;
+    }
+    const localTotals = computeActiveLineLocalTotals(line, quote.taxIncludedInRates);
+    if (localTotals) {
+      subtotalBase += localTotals.lineBaseLocal * fx;
+    }
+  }
+
+  const safeFreight = isFiniteNonNeg(quote.freightCharges) ? quote.freightCharges : 0;
+  const safePF = isFiniteNonNeg(quote.packingForwarding) ? quote.packingForwarding : 0;
+  const safeOther = isFiniteNonNeg(quote.otherCharges) ? quote.otherCharges : 0;
+  const safeGlobalDisc = isFiniteNonNeg(quote.globalDiscount) ? quote.globalDiscount : 0;
+
+  const eligibleCostRfq = subtotalBase + (safeFreight + safePF + safeOther) * fx;
+  const globalDiscRfq = safeGlobalDisc * fx;
+
+  if (globalDiscRfq > eligibleCostRfq + 0.01) {
+    return `Global discount (${round2(safeGlobalDisc)} ${quote.currency}) exceeds eligible subtotal and overhead charges (${round2(eligibleCostRfq / fx)} ${quote.currency}).`;
+  }
+
+  return null;
+}
+
 /**
  * NORUS QUOTEFLOW Procurement Calculation Conventions:
  * 1. UOM Normalization: effectiveQty = quotedQty * uomConversionFactor.
  *    Example: 50 boxes * (10 pcs / box) = 500 pcs.
  * 2. Tax Inclusive vs Exclusive:
- *    - If taxIncludedInRates=true: lineGross = max(0, qty*rate - disc),
+ *    - If taxIncludedInRates=true: lineGross = qty*rate - disc (invalid if disc > qty*rate),
  *      lineBase = lineGross / (1 + taxPct/100), lineTax = lineGross - lineBase.
- *    - If taxIncludedInRates=false: lineBase = max(0, qty*rate - disc),
+ *    - If taxIncludedInRates=false: lineBase = qty*rate - disc (invalid if disc > qty*rate),
  *      lineTax = lineBase * (taxPct/100), lineGross = lineBase + lineTax.
  * 3. Commercial Overheads: netOverhead = (freightCharges + packingForwarding + otherCharges - globalDiscount) * fx.
  *    Allocated pro-rata across active lines by lineBase / subtotalBase.
+ *    Global discount exceeding subtotalBase + positive overheads invalidates normalized landed pricing.
  * 4. Landed Cost vs Base vs Gross:
  *    - normalizedUnitBase = lineBase / effectiveQty
  *    - normalizedUnitLanded = (lineBase + allocatedOverhead + (taxCreditable ? 0 : lineTax)) / effectiveQty
@@ -101,6 +194,25 @@ export function recomputeQuotation(quote: Quotation, rfq: Rfq): Quotation {
     const qty = line.quotedQty;
     const rate = line.quotedUnitRate;
     const disc = line.discountAmount || 0;
+    if (disc > qty * rate + 1e-6) {
+      return {
+        line: {
+          ...line,
+          allocatedOverhead: 0,
+          normalizedUnitBase: null,
+          normalizedUnitLanded: null,
+          normalizedUnitGross: null,
+          expectedLineTotal: null,
+          mathValid: false,
+          mathErrorDetail: 'Line discount exceeds qty × quoted unit rate',
+        },
+        lineBase: 0,
+        lineTax: 0,
+        lineGross: 0,
+        effectiveQty: 0,
+      };
+    }
+
     const taxPct = line.taxRatePct || 0;
     const factor = line.uomConversionFactor;
     const effectiveQty = qty * factor;
@@ -108,13 +220,14 @@ export function recomputeQuotation(quote: Quotation, rfq: Rfq): Quotation {
     let lineBaseLocal = 0;
     let lineTaxLocal = 0;
     let lineGrossLocal = 0;
+    const rawNetLocal = Math.max(0, qty * rate - disc);
 
     if (quote.taxIncludedInRates) {
-      lineGrossLocal = Math.max(0, qty * rate - disc);
+      lineGrossLocal = rawNetLocal;
       lineBaseLocal = lineGrossLocal / (1 + taxPct / 100);
       lineTaxLocal = lineGrossLocal - lineBaseLocal;
     } else {
-      lineBaseLocal = Math.max(0, qty * rate - disc);
+      lineBaseLocal = rawNetLocal;
       lineTaxLocal = lineBaseLocal * (taxPct / 100);
       lineGrossLocal = lineBaseLocal + lineTaxLocal;
     }
@@ -172,6 +285,7 @@ export function recomputeQuotation(quote: Quotation, rfq: Rfq): Quotation {
   const subtotalBase = intermediate.reduce((acc, item) => acc + item.lineBase, 0);
   const totalLineTax = intermediate.reduce((acc, item) => acc + item.lineTax, 0);
   const netOverhead = (safeFreight + safePF + safeOther - safeGlobalDisc) * fx;
+  const globalDiscountExceedsEligible = subtotalBase + netOverhead < -0.01;
 
   // Step 2: Allocate overheads pro-rata and compute normalized unit costs
   let totalNonCreditableTax = 0;
@@ -183,16 +297,33 @@ export function recomputeQuotation(quote: Quotation, rfq: Rfq): Quotation {
       return line;
     }
 
+    const nonCreditableTax = line.taxCreditable ? 0 : lineTax;
+    totalNonCreditableTax += nonCreditableTax;
+    const normalizedUnitBase = round4(lineBase / effectiveQty);
+
+    if (globalDiscountExceedsEligible) {
+      return {
+        ...line,
+        allocatedOverhead: 0,
+        normalizedUnitBase,
+        normalizedUnitLanded: null,
+        normalizedUnitGross: null,
+        mathValid: false,
+        mathErrorDetail: line.mathValid
+          ? 'Global discount exceeds eligible subtotal and overhead charges'
+          : line.mathErrorDetail,
+      };
+    }
+
     // If all lines are 0-base (e.g. 100% FOC), split overhead equally across active lines
     const share =
       subtotalBase > 0 ? lineBase / subtotalBase : activeCount > 0 ? 1 / activeCount : 0;
     const allocatedOverhead = netOverhead * share;
-    const nonCreditableTax = line.taxCreditable ? 0 : lineTax;
-    totalNonCreditableTax += nonCreditableTax;
 
-    const normalizedUnitBase = round4(lineBase / effectiveQty);
-    const normalizedUnitLanded = round4((lineBase + allocatedOverhead + nonCreditableTax) / effectiveQty);
-    const normalizedUnitGross = round4((lineGross + allocatedOverhead) / effectiveQty);
+    const rawUnitLanded = (lineBase + allocatedOverhead + nonCreditableTax) / effectiveQty;
+    const rawUnitGross = (lineGross + allocatedOverhead) / effectiveQty;
+    const normalizedUnitLanded = round4(rawUnitLanded < 0 ? 0 : rawUnitLanded);
+    const normalizedUnitGross = round4(rawUnitGross < 0 ? 0 : rawUnitGross);
 
     return {
       ...line,
@@ -219,11 +350,17 @@ export function recomputeQuotation(quote: Quotation, rfq: Rfq): Quotation {
   const totalRfqItems = rfq.items.length || 1;
   const completenessRatio = round4(Math.min(1, quotedRfqItemIds.size / totalRfqItems));
 
-  // Total landed cost cannot drop below 0 if global discount exceeds subtotal
-  const totalLandedCost = round2(Math.max(0, subtotalBase + netOverhead + totalNonCreditableTax));
-  const totalGrossPayable = round2(Math.max(0, subtotalBase + netOverhead + totalLineTax));
+  // Preserve honest un-clamped net totals when global discount exceeds eligible base so invalid negative values are never masked as 0
+  const rawLandedTotal = subtotalBase + netOverhead + totalNonCreditableTax;
+  const rawGrossTotal = subtotalBase + netOverhead + totalLineTax;
+  const totalLandedCost = globalDiscountExceedsEligible
+    ? round2(rawLandedTotal)
+    : round2(Math.max(0, rawLandedTotal));
+  const totalGrossPayable = globalDiscountExceedsEligible
+    ? round2(rawGrossTotal)
+    : round2(Math.max(0, rawGrossTotal));
 
-  const hasMathErrors = updatedLines.some((l) => !l.mathValid);
+  const hasMathErrors = updatedLines.some((l) => !l.mathValid) || globalDiscountExceedsEligible;
   const isVerified = quote.isVerified && !hasMathErrors;
   const parseStatus = isVerified ? 'verified' : 'needs_review';
 

@@ -51,7 +51,8 @@
 | `npm run start` | `NODE_ENV=production tsx server.ts` | Starts Express serving built `dist/` assets |
 | `npm run build` | `vite build` | Compiles production frontend bundle into `dist/` |
 | `npm run lint` | `tsc --noEmit` | Runs strict TypeScript typechecking across client, server, and tests |
-| `npm test` | `tsx --test tests/*.test.ts` | Runs the unit, demo, and disposable-PG test suite |
+| `npm test` | `node scripts/run-tests.mjs` | Runs two-phase unit, demo, and disposable-PG test suite |
+| `npm run db:migrate:schema` | `tsx scripts/apply-pg-migrations.ts` | Consolidated PostgreSQL schema migration CLI (`--status`, `--apply`, `--baseline=<0000..0004>`, `--rollback-to=<0000..0003> --confirm-destructive-rollback`); `server.ts` never auto-migrates DDL on boot |
 | `npm run db:migrate` | `tsx scripts/migrate-json-to-postgres.ts` | Legacy JSON -> PostgreSQL migration CLI (`--dry-run`, `--apply --confirm`) |
 | `npm run org:bootstrap-owner` | `tsx scripts/bootstrap-org-owner.ts` | Inspect (`--inspect`) or safely bootstrap the first owner (`--issue-token` / `--claim-direct`) for an owner-less org |
 | `npm run ops:maintenance` | `tsx scripts/run-maintenance.ts` | Executes advisory-locked bounded-batch cleanup of expired sessions, tokens, invitations, rate buckets, orphan docs, and `.tmp` files |
@@ -80,7 +81,7 @@
 | # | Area | Exact Requirement & Configuration | Safety / Verification Note |
 | :--- | :--- | :--- | :--- |
 | 1 | **Cloud SQL Backup & Recovery** | Enable automated daily backups + **7-day Point-in-Time Recovery (PITR)**; capture an on-demand pre-migration Cloud SQL snapshot (`gcloud sql backups create`) before executing any DDL | Never modify production/staging Cloud SQL directly without a verified recent snapshot |
-| 2 | **`0001`, `0002` & `0003` Schema Migrations** | Against backed-up PostgreSQL 15+ Cloud SQL: (a) run `drizzle/0001_tenant_integrity_preflight.sql` (must return `0` cross-org rows); (b) execute `drizzle/0001_tenant_integrity.sql` (`BEGIN;...COMMIT;`); (c) execute `drizzle/0002_usage_quotas_and_tokens.sql` (`BEGIN;...COMMIT;`); (d) execute `drizzle/0003_storage_deletion_outbox.sql` (`BEGIN;...COMMIT;`); (e) keep all `_rollback.sql` scripts ready | `0001` passed CI Run `#12`; `0002` wired into CI `.github/workflows/ci.yml`; `0003` authored in Task 025; none executed on managed Cloud SQL |
+| 2 | **`0000`–`0004` Schema Migrations (`apply-pg-migrations.ts`)** | Against backed-up PostgreSQL 15+ Cloud SQL: inspect `npm run db:migrate:schema -- --status` (baseline existing `0000` with `--baseline=0000` if upgrading an unrecorded DB, never auto-migrated by `server.ts`), run `npm run db:migrate:schema -- --apply` (which executes `0001` preflight checks + transactional `0001`–`0004` under advisory lock `842910384722` & SHA-256 `schema_migrations` ledger); keep `--rollback-to=<ver> --confirm-destructive-rollback` ready | Wired into CI `.github/workflows/ci.yml` (`verify` + `prod-csp-pg-e2e`); never executed against managed Cloud SQL |
 | 3 | **Founder Account Bootstrap** | Claim `org-kalyani-hydraulics` (`0` owners) via `npm run org:bootstrap-owner -- --org-id=org-kalyani-hydraulics --issue-token --email="<founder-email>" --ttl-hours=72` (or `--claim-direct`) | Protected by `organizations FOR UPDATE` lock; rejects duplicate owners (`409`) |
 | 4 | **`SESSION_SECRET` & `RATE_LIMIT_HMAC_SECRET`** | Generate two distinct cryptographically random `>= 32`-character secrets (`openssl rand -base64 48`) stored in Secret Manager | Both `getSigningSecret()` and `resolveRateLimitHmacSecret()` fail closed on boot in `NODE_ENV=production` if unset, placeholder/masked, `< 32` chars, or equal to each other |
 | 5 | **Canonical URL, CORS & Cookies** | Set `APP_URL="https://<prod-domain>"`, `ALLOWED_ORIGINS="https://<prod-domain>"`, `COOKIE_SAMESITE="lax"` (for dedicated custom domain; leave unset/`none` only if embedded in HTTPS iframe), and `TRUST_PROXY_HOPS` matching exact proxy hop depth (`1` Cloud Run LB, `2` CDN+LB) | Prevents `Host`-header link construction fallback in `getAppBaseUrl(req)` and ensures accurate `req.ip` / prefix rate limiting |
@@ -98,13 +99,13 @@
 - [ ] Latest commit built and passed CI (`verify` + `browser-e2e`) with `NODE_ENV=production` and `DEMO_MODE` unset (verified `demoMode: false` on `/api/auth/me`).
 - [ ] All Secret Manager entries (`SESSION_SECRET`, `RATE_LIMIT_HMAC_SECRET`, `SQL_*`, `GEMINI_API_KEY`, `RESEND_API_KEY`, `S3_*`) mounted and verified non-placeholder.
 - [ ] `APP_URL`, `ALLOWED_ORIGINS`, `EMAIL_FROM`, `COOKIE_SAMESITE`, `TRUST_PROXY_HOPS`, and `CSP_MODE=enforce` verified in Cloud Run env.
-- [ ] Cloud SQL backup + `0001_tenant_integrity_preflight.sql` + `0001_tenant_integrity.sql` + `0002_usage_quotas_and_tokens.sql` + `0003_storage_deletion_outbox.sql` completed cleanly.
+- [ ] Cloud SQL backup + `npm run db:migrate:schema -- --status` (+ `--baseline=0000` if needed on legacy `0000`-only DB) + `npm run db:migrate:schema -- --apply` (`0001`–`0004`) completed cleanly.
 - [ ] Deploy new revision at `0%` traffic (`--no-traffic`), run `curl -sf https://<staging-tag>/api/health/ready` (`database.ok: true`, `storage.ok: true`, `email.mode: "resend"`), smoke-test login + Google popup + PDF upload + comparison export, then shift traffic to `100%`.
 
 ### 2. Backup & Rollback Checklist
 - [ ] Record current working Cloud Run revision name and on-demand Cloud SQL backup ID prior to change.
 - [ ] **Application-only regression:** Route `100%` Cloud Run traffic back to prior revision (`gcloud run services update-traffic ... --to-revisions=<PREV>=100`); verify `/api/health/ready`.
-- [ ] **Schema rollback (if `0003` / `0002` / `0001` triggered post-apply issues):** Pause writes/scale to maintenance if needed, run `drizzle/0003_storage_deletion_outbox_rollback.sql` / `drizzle/0002_usage_quotas_and_tokens_rollback.sql` / `drizzle/0001_tenant_integrity_rollback.sql` in reverse order, then roll traffic back; restore PITR/snapshot only if corrupted data must be rewound.
+- [ ] **Schema rollback (if `0001`–`0004` triggered post-apply issues):** Pause writes/scale to maintenance if needed, run `npm run db:migrate:schema -- --rollback-to=<target> --confirm-destructive-rollback`, then roll traffic back; restore PITR/snapshot only if corrupted data must be rewound.
 
 ### 3. Incident Response Checklist
 - [ ] Inspect structured JSON logs using `X-Request-Id` from failing API responses or `ERROR_WEBHOOK_URL` alerts (`GET /api/health/ready` identifies DB vs. S3 vs. config failure).

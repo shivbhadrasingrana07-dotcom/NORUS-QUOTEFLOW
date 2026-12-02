@@ -108,6 +108,23 @@ export function getIneligibilityReasons(q: Quotation, rfq?: Rfq): string[] {
   if (mathErrors > 0) {
     reasons.push(`${mathErrors} math mismatch`);
   }
+  const invalidCost =
+    q.totalLandedCost < 0 ||
+    q.subtotalBase < 0 ||
+    q.totalGrossPayable < 0 ||
+    q.lines.some(
+      (l) =>
+        l.matchStatus !== 'not_quoted' &&
+        l.quotedQty !== null &&
+        l.quotedQty > 0 &&
+        l.quotedUnitRate !== null &&
+        (l.normalizedUnitLanded === null ||
+          !Number.isFinite(l.normalizedUnitLanded) ||
+          l.normalizedUnitLanded < 0)
+    );
+  if (invalidCost && mathErrors === 0) {
+    reasons.push('Invalid negative or missing landed cost');
+  }
   if (!q.isVerified) {
     reasons.push('Unverified');
   }
@@ -224,7 +241,16 @@ export function computeEvaluatedSavings(rfqs: Rfq[], quotations: Quotation[]): n
         q.rfqId === rfq.id &&
         q.completenessRatio >= 1 &&
         q.totalLandedCost > 0 &&
-        q.lines.every((l) => l.mathValid) &&
+        q.lines.every(
+          (l) =>
+            l.mathValid &&
+            (l.matchStatus === 'not_quoted' ||
+              l.quotedQty === null ||
+              l.quotedUnitRate === null ||
+              (l.normalizedUnitLanded !== null &&
+                Number.isFinite(l.normalizedUnitLanded) &&
+                l.normalizedUnitLanded >= 0))
+        ) &&
         rfq.items.every((item) => {
           const line = q.lines.find(
             (l) =>

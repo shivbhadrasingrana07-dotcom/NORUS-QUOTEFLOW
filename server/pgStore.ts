@@ -56,7 +56,7 @@ import {
   resolveDefaultNewOrgPlan,
   resolveEffectiveOrganizationPolicy,
 } from './usagePolicy.ts';
-import { recomputeQuotation } from './normalization.ts';
+import { recomputeQuotation, validateQuotationDiscounts } from './normalization.ts';
 import { canAssignRole, INVITABLE_ROLES, VALID_ORG_ROLES } from './rbac.ts';
 import {
   generateSecureToken,
@@ -1436,7 +1436,8 @@ export class PgDataStore {
         email: r.email,
         role: r.role as UserRole,
         status:
-          r.status === 'pending' && r.expiresAt.getTime() <= now
+          (r.status === 'pending' || r.status === 'delivery_failed') &&
+          r.expiresAt.getTime() <= now
             ? 'expired'
             : (r.status as OrganizationInvitation['status']),
         expiresAt: r.expiresAt.toISOString(),
@@ -1454,6 +1455,7 @@ export class PgDataStore {
     invitedByUserId: string;
     actorName: string;
     actorRole: UserRole;
+    initialStatus?: 'pending' | 'sending';
   }): Promise<{ invitation: OrganizationInvitation; rawToken: string; organizationName: string }> {
     try {
       const email = normalizeEmail(params.email);
@@ -1464,6 +1466,7 @@ export class PgDataStore {
         throw new StoreError(400, 'Invited role must be admin, buyer, approver, or viewer.');
       }
 
+      const initialStatus = params.initialStatus ?? 'pending';
       const rawToken = generateSecureToken(24);
       const tokenHash = sha256Hex(rawToken);
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
@@ -1473,6 +1476,7 @@ export class PgDataStore {
           .select()
           .from(organizations)
           .where(eq(organizations.id, params.organizationId))
+          .for('update')
           .limit(1);
         if (!org) throw new StoreError(404, 'Organization not found.');
 
@@ -1498,7 +1502,28 @@ export class PgDataStore {
           }
         }
 
-        // Revoke previous pending invites for same org + email
+        // Prevent concurrent duplicate in-flight dispatches to the same email within 60 seconds
+        const inFlightCutoff = new Date(Date.now() - 60_000);
+        const [inFlight] = await tx
+          .select({ id: invitations.id, createdAt: invitations.createdAt })
+          .from(invitations)
+          .where(
+            and(
+              eq(invitations.organizationId, params.organizationId),
+              eq(invitations.email, email),
+              eq(invitations.status, 'sending')
+            )
+          )
+          .for('update')
+          .limit(1);
+        if (inFlight && inFlight.createdAt > inFlightCutoff) {
+          throw new StoreError(
+            409,
+            'An invitation email dispatch is already in progress for this recipient. Please wait briefly and try again.'
+          );
+        }
+
+        // Revoke previous pending, delivery_failed, or stale sending invites for same org + email
         await tx
           .update(invitations)
           .set({ status: 'revoked' })
@@ -1506,7 +1531,7 @@ export class PgDataStore {
             and(
               eq(invitations.organizationId, params.organizationId),
               eq(invitations.email, email),
-              eq(invitations.status, 'pending')
+              inArray(invitations.status, ['pending', 'delivery_failed', 'sending'])
             )
           );
 
@@ -1519,7 +1544,7 @@ export class PgDataStore {
             role: params.role,
             tokenHash,
             invitedByUserId: params.invitedByUserId,
-            status: 'pending',
+            status: initialStatus,
             expiresAt,
           })
           .returning();
@@ -1532,7 +1557,7 @@ export class PgDataStore {
           entityType: 'membership',
           entityId: created.id,
           action: 'INVITATION_CREATED',
-          detail: `Invited ${email} to join as ${params.role}.`,
+          detail: `Created invitation for ${email} as ${params.role}.`,
         });
 
         return {
@@ -1541,7 +1566,7 @@ export class PgDataStore {
             organizationId: created.organizationId,
             email: created.email,
             role: created.role as UserRole,
-            status: 'pending',
+            status: initialStatus,
             expiresAt: created.expiresAt.toISOString(),
             createdAt: created.createdAt.toISOString(),
           },
@@ -1551,6 +1576,190 @@ export class PgDataStore {
       });
     } catch (err) {
       handleDbError(err, 'createInvitation');
+    }
+  }
+
+  async markInvitationDelivered(params: {
+    organizationId: string;
+    invitationId: string;
+  }): Promise<OrganizationInvitation> {
+    try {
+      const [updated] = await this.db
+        .update(invitations)
+        .set({ status: 'pending' })
+        .where(
+          and(
+            eq(invitations.id, params.invitationId),
+            eq(invitations.organizationId, params.organizationId),
+            inArray(invitations.status, ['sending', 'pending'])
+          )
+        )
+        .returning();
+
+      if (!updated) {
+        throw new StoreError(404, 'Invitation not found.');
+      }
+
+      return {
+        id: updated.id,
+        organizationId: updated.organizationId,
+        email: updated.email,
+        role: updated.role as UserRole,
+        status: updated.status as OrganizationInvitation['status'],
+        expiresAt: updated.expiresAt.toISOString(),
+        createdAt: updated.createdAt.toISOString(),
+      };
+    } catch (err) {
+      handleDbError(err, 'markInvitationDelivered');
+    }
+  }
+
+  async markInvitationDeliveryFailed(params: {
+    organizationId: string;
+    invitationId: string;
+    actorUserId: string;
+    actorName: string;
+    actorRole: UserRole;
+  }): Promise<OrganizationInvitation> {
+    try {
+      return await this.db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(invitations)
+          .set({ status: 'delivery_failed' })
+          .where(
+            and(
+              eq(invitations.id, params.invitationId),
+              eq(invitations.organizationId, params.organizationId),
+              inArray(invitations.status, ['sending', 'pending'])
+            )
+          )
+          .returning();
+
+        if (!updated) {
+          throw new StoreError(404, 'Invitation not found.');
+        }
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          entityType: 'membership',
+          entityId: updated.id,
+          action: 'INVITATION_EMAIL_FAILED',
+          detail: `Email delivery failed for invitation ${updated.id} (${updated.email}); marked delivery_failed for retry.`,
+        });
+
+        return {
+          id: updated.id,
+          organizationId: updated.organizationId,
+          email: updated.email,
+          role: updated.role as UserRole,
+          status: 'delivery_failed',
+          expiresAt: updated.expiresAt.toISOString(),
+          createdAt: updated.createdAt.toISOString(),
+        };
+      });
+    } catch (err) {
+      handleDbError(err, 'markInvitationDeliveryFailed');
+    }
+  }
+
+  async prepareInvitationForRetry(params: {
+    organizationId: string;
+    invitationId: string;
+    actorUserId: string;
+    actorName: string;
+    actorRole: UserRole;
+  }): Promise<{ invitation: OrganizationInvitation; rawToken: string; organizationName: string }> {
+    try {
+      const rawToken = generateSecureToken(24);
+      const tokenHash = sha256Hex(rawToken);
+      const now = new Date();
+      const newExpiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+      return await this.db.transaction(async (tx) => {
+        const [org] = await tx
+          .select()
+          .from(organizations)
+          .where(eq(organizations.id, params.organizationId))
+          .limit(1);
+        if (!org) throw new StoreError(404, 'Organization not found.');
+
+        const [inv] = await tx
+          .select()
+          .from(invitations)
+          .where(
+            and(
+              eq(invitations.id, params.invitationId),
+              eq(invitations.organizationId, params.organizationId)
+            )
+          )
+          .for('update')
+          .limit(1);
+
+        if (!inv) {
+          throw new StoreError(404, 'Invitation not found.');
+        }
+        if (inv.status === 'accepted') {
+          throw new StoreError(409, 'This invitation has already been accepted.');
+        }
+        if (inv.status === 'revoked') {
+          throw new StoreError(409, 'This invitation has been revoked. Issue a new invitation.');
+        }
+        if (inv.status === 'sending') {
+          throw new StoreError(409, 'Invitation email delivery is already in progress.');
+        }
+        if (inv.status === 'expired' || inv.expiresAt <= now) {
+          if (inv.status !== 'expired') {
+            await tx
+              .update(invitations)
+              .set({ status: 'expired' })
+              .where(eq(invitations.id, inv.id));
+          }
+          throw new StoreError(409, 'This invitation has expired. Issue a new invitation.');
+        }
+        if (inv.status !== 'delivery_failed' && inv.status !== 'pending') {
+          throw new StoreError(409, `Cannot retry invitation in "${inv.status}" state.`);
+        }
+
+        const [updated] = await tx
+          .update(invitations)
+          .set({
+            status: 'sending',
+            tokenHash,
+            expiresAt: newExpiresAt,
+          })
+          .where(eq(invitations.id, inv.id))
+          .returning();
+
+        await this.appendAuditTx(tx, {
+          organizationId: params.organizationId,
+          actorUserId: params.actorUserId,
+          actorName: params.actorName,
+          actorRole: params.actorRole,
+          entityType: 'membership',
+          entityId: updated.id,
+          action: 'INVITATION_RETRY_INITIATED',
+          detail: `Retrying invitation email dispatch for ${updated.email}.`,
+        });
+
+        return {
+          invitation: {
+            id: updated.id,
+            organizationId: updated.organizationId,
+            email: updated.email,
+            role: updated.role as UserRole,
+            status: 'sending',
+            expiresAt: updated.expiresAt.toISOString(),
+            createdAt: updated.createdAt.toISOString(),
+          },
+          rawToken,
+          organizationName: org.name,
+        };
+      });
+    } catch (err) {
+      handleDbError(err, 'prepareInvitationForRetry');
     }
   }
 
@@ -1570,7 +1779,7 @@ export class PgDataStore {
             and(
               eq(invitations.id, params.invitationId),
               eq(invitations.organizationId, params.organizationId),
-              eq(invitations.status, 'pending')
+              inArray(invitations.status, ['pending', 'delivery_failed', 'sending'])
             )
           )
           .returning();
@@ -2813,26 +3022,32 @@ export class PgDataStore {
           )
           .limit(1);
 
-        if (referencedQuote || referencedAlloc || referencedPrice) {
+        const orgRfqs = await tx
+          .select({
+            id: rfqs.id,
+            rfqNumber: rfqs.rfqNumber,
+            invitedSupplierIds: rfqs.invitedSupplierIds,
+          })
+          .from(rfqs)
+          .where(eq(rfqs.organizationId, params.organizationId))
+          .for('update');
+        const referencingRfqs = orgRfqs.filter(
+          (r) => Array.isArray(r.invitedSupplierIds) && r.invitedSupplierIds.includes(existing.id)
+        );
+
+        if (referencedQuote || referencedAlloc || referencedPrice || referencingRfqs.length > 0) {
+          const rfqPreview = referencingRfqs
+            .slice(0, 3)
+            .map((r) => r.rfqNumber)
+            .join(', ');
           throw new StoreError(
             409,
-            `Cannot permanently delete supplier "${existing.name}" because it is referenced by quotations, award allocations, or price history. Archive the supplier instead.`
+            `Cannot permanently delete supplier "${existing.name}" because it is referenced by ${
+              referencingRfqs.length > 0
+                ? `active RFQ invitation(s) (${rfqPreview}), `
+                : ''
+            }quotations, award allocations, or price history. Archive the supplier instead.`
           );
-        }
-
-        const orgRfqs = await tx
-          .select({ id: rfqs.id, invitedSupplierIds: rfqs.invitedSupplierIds })
-          .from(rfqs)
-          .where(eq(rfqs.organizationId, params.organizationId));
-        for (const r of orgRfqs) {
-          if (Array.isArray(r.invitedSupplierIds) && r.invitedSupplierIds.includes(existing.id)) {
-            await tx
-              .update(rfqs)
-              .set({
-                invitedSupplierIds: r.invitedSupplierIds.filter((id) => id !== existing.id),
-              })
-              .where(and(eq(rfqs.id, r.id), eq(rfqs.organizationId, params.organizationId)));
-          }
         }
 
         await tx
@@ -4744,6 +4959,20 @@ export class PgDataStore {
               : null;
         }
 
+        if (
+          body.freightCharges !== undefined ||
+          body.packingForwarding !== undefined ||
+          body.otherCharges !== undefined ||
+          body.globalDiscount !== undefined ||
+          body.exchangeRateToRfq !== undefined ||
+          body.taxIncludedInRates !== undefined
+        ) {
+          const discountError = validateQuotationDiscounts(updated);
+          if (discountError) {
+            throw new StoreError(400, discountError);
+          }
+        }
+
         const recomputed = recomputeQuotation(updated, rfq);
         await this.persistRecomputedQuotationTx(tx, params.organizationId, recomputed);
 
@@ -4894,6 +5123,27 @@ export class PgDataStore {
           lines: quote.lines.map((l, idx) => (idx === lineIndex ? updatedLine : l)),
         };
 
+        if (
+          updatedLine.matchStatus !== 'not_quoted' &&
+          updatedLine.quotedQty !== null &&
+          updatedLine.quotedUnitRate !== null &&
+          updatedLine.discountAmount > updatedLine.quotedQty * updatedLine.quotedUnitRate + 1e-6 &&
+          (body.discountAmount !== undefined ||
+            body.quotedQty !== undefined ||
+            body.quotedUnitRate !== undefined)
+        ) {
+          throw new StoreError(
+            400,
+            `Line "${updatedLine.rawDescription}" discount exceeds qty × quoted unit rate.`
+          );
+        }
+
+        const prevDiscountValid = validateQuotationDiscounts(quote) === null;
+        const nextDiscountError = validateQuotationDiscounts(nextQuote);
+        if (nextDiscountError && (prevDiscountValid || body.discountAmount !== undefined)) {
+          throw new StoreError(400, nextDiscountError);
+        }
+
         const recomputed = recomputeQuotation(nextQuote, rfq);
         await this.persistRecomputedQuotationTx(tx, params.organizationId, recomputed);
 
@@ -4932,6 +5182,10 @@ export class PgDataStore {
         await this.assertQuotationMutableTx(tx, params.organizationId, quote.id);
 
         const recomputedPre = recomputeQuotation(quote, rfq);
+        const discountError = validateQuotationDiscounts(recomputedPre);
+        if (discountError) {
+          throw new StoreError(422, discountError);
+        }
         const unresolvedMath = recomputedPre.lines.filter((l) => !l.mathValid);
         if (unresolvedMath.length > 0) {
           throw new StoreError(
@@ -5896,12 +6150,13 @@ export class PgDataStore {
     }
   }
 
-  async exportAuditLogs(params: {
+  async *streamAuditLogs(params: {
     organizationId: string;
     entityType?: string;
     action?: string;
     q?: string;
-  }): Promise<AuditLogEntry[]> {
+    batchSize?: number;
+  }): AsyncGenerator<AuditLogEntry[], void, unknown> {
     try {
       const baseConditions = this.buildAuditBaseConditions({
         organizationId: params.organizationId,
@@ -5910,9 +6165,8 @@ export class PgDataStore {
         q: params.q,
       });
 
-      const allEntries: AuditLogEntry[] = [];
+      const batchSize = Math.max(1, Math.min(500, params.batchSize ?? 500));
       let cursor: { createdAt: string; id: string } | null = null;
-      const BATCH_SIZE = 500;
 
       while (true) {
         const batchConditions = [...baseConditions];
@@ -5929,31 +6183,40 @@ export class PgDataStore {
           .from(auditLogs)
           .where(and(...batchConditions))
           .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
-          .limit(BATCH_SIZE);
+          .limit(batchSize);
 
         if (rows.length === 0) break;
 
-        for (const a of rows) {
-          allEntries.push({
-            id: a.id,
-            actorName: a.actorName,
-            actorRole: a.actorRole as UserRole,
-            entityType: a.entityType as AuditLogEntry['entityType'],
-            entityId: a.entityId,
-            action: a.action,
-            detail: a.detail,
-            createdAt: a.createdAt,
-          });
-        }
+        yield rows.map((a) => ({
+          id: a.id,
+          actorName: a.actorName,
+          actorRole: a.actorRole as UserRole,
+          entityType: a.entityType as AuditLogEntry['entityType'],
+          entityId: a.entityId,
+          action: a.action,
+          detail: a.detail,
+          createdAt: a.createdAt,
+        }));
 
-        if (rows.length < BATCH_SIZE) break;
+        if (rows.length < batchSize) break;
         const last = rows[rows.length - 1];
         cursor = { createdAt: last.createdAt, id: last.id };
       }
-
-      return allEntries;
     } catch (err) {
-      handleDbError(err, 'exportAuditLogs');
+      handleDbError(err, 'streamAuditLogs');
     }
+  }
+
+  async exportAuditLogs(params: {
+    organizationId: string;
+    entityType?: string;
+    action?: string;
+    q?: string;
+  }): Promise<AuditLogEntry[]> {
+    const allEntries: AuditLogEntry[] = [];
+    for await (const batch of this.streamAuditLogs(params)) {
+      allEntries.push(...batch);
+    }
+    return allEntries;
   }
 }

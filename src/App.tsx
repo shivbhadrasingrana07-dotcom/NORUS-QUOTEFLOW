@@ -493,8 +493,16 @@ export default function App() {
     try {
       setActionError(null);
       setResendingVerification(true);
-      await apiJson('/api/auth/resend-verification', { method: 'POST' });
-      setVerificationNotice(`Verification email sent to ${authState?.user?.email}.`);
+      const res = await apiJson<{ ok: boolean; alreadyVerified?: boolean }>(
+        '/api/auth/resend-verification',
+        { method: 'POST' }
+      );
+      if (res.alreadyVerified) {
+        setVerificationNotice('Your email address is already verified.');
+        await refreshAll();
+      } else {
+        setVerificationNotice(`Verification email sent to ${authState?.user?.email}.`);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to resend verification email.');
     } finally {

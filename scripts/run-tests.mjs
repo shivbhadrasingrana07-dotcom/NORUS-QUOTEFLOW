@@ -6,6 +6,7 @@ const SERIAL_SHARED_DB_FILES = new Set([
   'tests/opsAndMonitoring.test.ts',
   'tests/usageQuotas.test.ts',
   'tests/task025PrePilotBlockers.test.ts',
+  'tests/migrationRunner.test.ts',
 ]);
 
 function runTsxTest(args) {

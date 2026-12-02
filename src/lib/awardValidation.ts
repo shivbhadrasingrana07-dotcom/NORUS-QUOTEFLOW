@@ -218,11 +218,12 @@ export function validateAwardSubmission(params: AwardValidationInput): Validated
       if (
         !line.mathValid ||
         line.normalizedUnitLanded === null ||
-        !Number.isFinite(line.normalizedUnitLanded)
+        !Number.isFinite(line.normalizedUnitLanded) ||
+        line.normalizedUnitLanded < 0
       ) {
         throw new AwardValidationError(
           422,
-          `Cannot include line "${line.rawDescription}" in an award while arithmetic mismatch or missing price remains.`
+          `Cannot include line "${line.rawDescription}" in an award while arithmetic mismatch, negative landed cost, or missing price remains.`
         );
       }
 
@@ -269,6 +270,12 @@ export function validateAwardSubmission(params: AwardValidationInput): Validated
       throw new AwardValidationError(
         422,
         `Quotation ${soleQuote.quoteReference} does not have 100% BOM coverage for a full package award.`
+      );
+    }
+    if (!Number.isFinite(soleQuote.totalLandedCost) || soleQuote.totalLandedCost < 0) {
+      throw new AwardValidationError(
+        422,
+        `Quotation ${soleQuote.quoteReference} has an invalid negative landed cost total.`
       );
     }
     computedTotalLanded = soleQuote.totalLandedCost;

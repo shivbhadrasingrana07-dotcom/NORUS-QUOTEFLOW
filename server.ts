@@ -115,6 +115,12 @@ export interface AppOptions {
   authRateLimitMax?: number;
   demoMutationLimitMax?: number;
   demoExtractLimitMax?: number;
+  demoReadLimitMax?: number;
+  orgSwitchLimitMax?: number;
+  inviteAcceptLimitMax?: number;
+  readRateLimitMax?: number;
+  exportRateLimitMax?: number;
+  documentRateLimitMax?: number;
   errorTrackerHook?: ErrorTrackerHook;
   demoMode?: boolean;
   store?: PgDataStore;
@@ -135,6 +141,16 @@ export const AUTH_RATE_LIMIT_POLICIES = {
   resetPassword: { ipMax: 10 },
   google: { ipMax: 25 },
   logout: { ipMax: 30 },
+  orgSwitch: { userMax: 30 },
+  inviteAccept: { ipMax: 20, userMax: 20 },
+} as const;
+
+export const API_RATE_LIMIT_POLICIES = {
+  read: { userOrOrgMax: 240 },
+  auditExport: { orgUserMax: 20 },
+  documentRead: { orgOrIpMax: 120 },
+  demoRead: { sessionOrIpMax: 300 },
+  demoAuditExport: { ipMax: 20 },
 } as const;
 
 export function validateHttpAppUrl(rawValue: string | undefined | null): string | null {
@@ -166,35 +182,214 @@ export function sanitizeCsvCell(value: unknown): string {
   return `"${escaped}"`;
 }
 
+const AUDIT_CSV_HEADERS = [
+  'id',
+  'createdAt',
+  'actorName',
+  'actorRole',
+  'entityType',
+  'entityId',
+  'action',
+  'detail',
+] as const;
+
+function formatAuditLogCsvRow(e: AuditLogEntry): string {
+  return [
+    e.id,
+    e.createdAt,
+    e.actorName,
+    e.actorRole,
+    e.entityType,
+    e.entityId,
+    e.action,
+    e.detail,
+  ]
+    .map((cell) => sanitizeCsvCell(cell))
+    .join(',');
+}
+
 export function buildAuditLogsCsv(entries: AuditLogEntry[]): string {
-  const headers = [
-    'id',
-    'createdAt',
-    'actorName',
-    'actorRole',
-    'entityType',
-    'entityId',
-    'action',
-    'detail',
-  ];
   const rows = [
-    headers.map((h) => sanitizeCsvCell(h)).join(','),
-    ...entries.map((e) =>
-      [
-        e.id,
-        e.createdAt,
-        e.actorName,
-        e.actorRole,
-        e.entityType,
-        e.entityId,
-        e.action,
-        e.detail,
-      ]
-        .map((cell) => sanitizeCsvCell(cell))
-        .join(',')
-    ),
+    AUDIT_CSV_HEADERS.map((h) => sanitizeCsvCell(h)).join(','),
+    ...entries.map((e) => formatAuditLogCsvRow(e)),
   ];
   return `${rows.join('\r\n')}\r\n`;
+}
+
+async function writeStreamChunk(
+  res: Response,
+  chunk: string,
+  isAborted: () => boolean
+): Promise<boolean> {
+  if (isAborted() || res.writableEnded || res.destroyed) {
+    return false;
+  }
+  const ok = res.write(chunk, 'utf8');
+  if (!ok && !isAborted() && !res.writableEnded && !res.destroyed) {
+    await new Promise<void>((resolve) => {
+      const cleanup = () => {
+        res.off('drain', onStop);
+        res.off('close', onStop);
+        res.off('error', onStop);
+      };
+      const onStop = () => {
+        cleanup();
+        resolve();
+      };
+      res.once('drain', onStop);
+      res.once('close', onStop);
+      res.once('error', onStop);
+    });
+  }
+  return !isAborted() && !res.writableEnded && !res.destroyed;
+}
+
+async function streamAuditExportResponse(params: {
+  req: Request;
+  res: Response;
+  next: NextFunction;
+  filenamePrefix: string;
+  createBatches: () => AsyncIterable<AuditLogEntry[]> | Iterable<AuditLogEntry[]>;
+}): Promise<void> {
+  const { req, res, next, filenamePrefix, createBatches } = params;
+  const rawFormat = (typeof req.query.format === 'string' ? req.query.format : 'csv')
+    .trim()
+    .toLowerCase();
+  if (rawFormat !== 'csv' && rawFormat !== 'json') {
+    res.status(400).json({ error: 'Unsupported export format. Use "csv" or "json".' });
+    return;
+  }
+
+  let clientDisconnected = false;
+  const onAborted = () => {
+    clientDisconnected = true;
+  };
+  const onClose = () => {
+    if (!res.writableEnded) {
+      clientDisconnected = true;
+    }
+  };
+  req.on('aborted', onAborted);
+  res.on('close', onClose);
+
+  const iterable = createBatches();
+  const asyncIter: AsyncIterator<AuditLogEntry[]> =
+    Symbol.asyncIterator in iterable
+      ? (iterable as AsyncIterable<AuditLogEntry[]>)[Symbol.asyncIterator]()
+      : (async function* () {
+          for (const batch of iterable as Iterable<AuditLogEntry[]>) {
+            yield batch;
+          }
+        })();
+
+  try {
+    // Advance first batch before writing HTTP headers so validation/pre-stream DB errors map to JSON 4xx/5xx cleanly.
+    let step = await asyncIter.next();
+
+    if (clientDisconnected) {
+      await asyncIter.return?.(undefined).catch(() => undefined);
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    if (rawFormat === 'json') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filenamePrefix}.json"`);
+      const opened = await writeStreamChunk(
+        res,
+        `{"exportedAt":${JSON.stringify(new Date().toISOString())},"entries":[\n`,
+        () => clientDisconnected
+      );
+      if (!opened) {
+        await asyncIter.return?.(undefined).catch(() => undefined);
+        return;
+      }
+
+      let totalCount = 0;
+      let hasWrittenEntry = false;
+      while (!step.done) {
+        if (clientDisconnected) {
+          await asyncIter.return?.(undefined).catch(() => undefined);
+          return;
+        }
+        const batch = step.value;
+        if (batch.length > 0) {
+          const pieces: string[] = [];
+          for (const entry of batch) {
+            pieces.push((hasWrittenEntry ? ',\n' : '') + JSON.stringify(entry));
+            hasWrittenEntry = true;
+            totalCount += 1;
+          }
+          const ok = await writeStreamChunk(res, pieces.join(''), () => clientDisconnected);
+          if (!ok) {
+            await asyncIter.return?.(undefined).catch(() => undefined);
+            return;
+          }
+        }
+        step = await asyncIter.next();
+      }
+
+      if (!clientDisconnected && !res.writableEnded && !res.destroyed) {
+        await writeStreamChunk(res, `\n],"count":${totalCount}}\n`, () => clientDisconnected);
+        if (!clientDisconnected && !res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+      }
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filenamePrefix}.csv"`);
+    const headerRow = `${AUDIT_CSV_HEADERS.map((h) => sanitizeCsvCell(h)).join(',')}\r\n`;
+    const headerWritten = await writeStreamChunk(res, headerRow, () => clientDisconnected);
+    if (!headerWritten) {
+      await asyncIter.return?.(undefined).catch(() => undefined);
+      return;
+    }
+
+    while (!step.done) {
+      if (clientDisconnected) {
+        await asyncIter.return?.(undefined).catch(() => undefined);
+        return;
+      }
+      const batch = step.value;
+      if (batch.length > 0) {
+        const csvChunk = batch.map((e) => `${formatAuditLogCsvRow(e)}\r\n`).join('');
+        const ok = await writeStreamChunk(res, csvChunk, () => clientDisconnected);
+        if (!ok) {
+          await asyncIter.return?.(undefined).catch(() => undefined);
+          return;
+        }
+      }
+      step = await asyncIter.next();
+    }
+
+    if (!clientDisconnected && !res.writableEnded && !res.destroyed) {
+      res.end();
+    }
+  } catch (err) {
+    await asyncIter.return?.(undefined).catch(() => undefined);
+    if (!res.headersSent) {
+      next(err);
+      return;
+    }
+    const safeMsg = redactSensitiveText(err instanceof Error ? err.message : String(err));
+    logEvent('error', 'audit_export_stream_failed', {
+      requestId: req.requestId,
+      format: rawFormat,
+      organizationId: req.auth?.activeOrganization?.id ?? null,
+      userId: req.auth?.user.id ?? null,
+      error: safeMsg,
+    });
+    if (!res.writableEnded && !res.destroyed) {
+      res.destroy();
+    }
+  } finally {
+    req.off('aborted', onAborted);
+    res.off('close', onClose);
+  }
 }
 
 export function resolveProductionAppUrl(
@@ -656,6 +851,68 @@ export async function createApp(options: AppOptions = {}) {
     keyFn: (req) => req.auth?.user.id || getClientIp(req),
   });
 
+  const orgSwitchRateLimiter = createRateLimitMiddleware({
+    store: rateLimitStore,
+    namespace: 'org:switch',
+    limit: options.orgSwitchLimitMax ?? AUTH_RATE_LIMIT_POLICIES.orgSwitch.userMax,
+    windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+    keyFn: (req) => req.auth?.user.id || getClientIp(req),
+  });
+
+  const inviteAcceptRateLimiter = createMultiKeyRateLimitMiddleware({
+    store: rateLimitStore,
+    rules: [
+      {
+        namespace: 'invite:accept:ip',
+        limit: options.inviteAcceptLimitMax ?? AUTH_RATE_LIMIT_POLICIES.inviteAccept.ipMax,
+        windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+        keyFn: (req) => getClientIp(req),
+      },
+      {
+        namespace: 'invite:accept:user',
+        limit: options.inviteAcceptLimitMax ?? AUTH_RATE_LIMIT_POLICIES.inviteAccept.userMax,
+        windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+        keyFn: (req) => req.auth?.user.id || null,
+      },
+    ],
+  });
+
+  const readRateLimiter = createRateLimitMiddleware({
+    store: rateLimitStore,
+    namespace: 'api:read',
+    limit: options.readRateLimitMax ?? API_RATE_LIMIT_POLICIES.read.userOrOrgMax,
+    windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+    keyFn: (req) =>
+      req.auth?.activeOrganization?.id
+        ? `${req.auth.activeOrganization.id}:${req.auth.user.id}`
+        : req.auth?.user.id || getClientIp(req),
+  });
+
+  const auditExportRateLimiter = createRateLimitMiddleware({
+    store: rateLimitStore,
+    namespace: 'audit:export',
+    limit: options.exportRateLimitMax ?? API_RATE_LIMIT_POLICIES.auditExport.orgUserMax,
+    windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+    keyFn: (req) =>
+      req.auth?.activeOrganization?.id
+        ? `${req.auth.activeOrganization.id}:${req.auth.user.id}`
+        : req.auth?.user.id || getClientIp(req),
+  });
+
+  const documentReadRateLimiter = createRateLimitMiddleware({
+    store: rateLimitStore,
+    namespace: 'doc:read',
+    limit: options.documentRateLimitMax ?? API_RATE_LIMIT_POLICIES.documentRead.orgOrIpMax,
+    windowMs: AUTH_RATE_LIMIT_WINDOW_MS,
+    keyFn: (req) => {
+      if (req.auth?.activeOrganization?.id) {
+        return `${req.auth.activeOrganization.id}:${req.auth.user.id}`;
+      }
+      const orgParam = typeof req.query.org === 'string' ? req.query.org.trim() : '';
+      return orgParam ? `signed:${orgParam}:${getClientIp(req)}` : getClientIp(req);
+    },
+  });
+
   // Dedicated bounded in-memory rate limiters for /api/demo-workspace/* (never touch PostgreSQL)
   const demoMutationRateLimiter = createRateLimitMiddleware({
     store: demoRateLimitStore,
@@ -669,6 +926,22 @@ export async function createApp(options: AppOptions = {}) {
     store: demoRateLimitStore,
     namespace: 'demo-extract',
     limit: demoExtractLimitMax,
+    windowMs: 15 * 60 * 1000,
+    keyFn: (req) => getClientIp(req),
+  });
+
+  const demoReadRateLimiter = createRateLimitMiddleware({
+    store: demoRateLimitStore,
+    namespace: 'demo-read',
+    limit: options.demoReadLimitMax ?? API_RATE_LIMIT_POLICIES.demoRead.sessionOrIpMax,
+    windowMs: 15 * 60 * 1000,
+    keyFn: (req) => extractProvidedDemoSessionId(req) || getClientIp(req),
+  });
+
+  const demoExportRateLimiter = createRateLimitMiddleware({
+    store: demoRateLimitStore,
+    namespace: 'demo-export',
+    limit: options.exportRateLimitMax ?? API_RATE_LIMIT_POLICIES.demoAuditExport.ipMax,
     windowMs: 15 * 60 * 1000,
     keyFn: (req) => getClientIp(req),
   });
@@ -1014,7 +1287,7 @@ export async function createApp(options: AppOptions = {}) {
     next();
   }
 
-  app.get('/api/demo-workspace', requireDemoMode, (req, res) => {
+  app.get('/api/demo-workspace', requireDemoMode, demoReadRateLimiter, (req, res) => {
     const sessionId = resolveDemoSessionId(req, res);
     const workspace = demoStore.getWorkspace(sessionId);
     res.json({
@@ -1074,7 +1347,7 @@ export async function createApp(options: AppOptions = {}) {
     }
   });
 
-  app.get('/api/demo-workspace/rfqs/:rfqId', requireDemoMode, (req, res, next) => {
+  app.get('/api/demo-workspace/rfqs/:rfqId', requireDemoMode, demoReadRateLimiter, (req, res, next) => {
     try {
       const sessionId = resolveDemoSessionId(req, res);
       const rfq = demoStore.getRfqById(sessionId, req.params.rfqId);
@@ -1164,7 +1437,7 @@ export async function createApp(options: AppOptions = {}) {
     }
   });
 
-  app.get('/api/demo-workspace/audit-logs', requireDemoMode, (req, res, next) => {
+  app.get('/api/demo-workspace/audit-logs', requireDemoMode, demoReadRateLimiter, (req, res, next) => {
     try {
       const sessionId = resolveDemoSessionId(req, res);
       const strParam = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
@@ -1182,39 +1455,27 @@ export async function createApp(options: AppOptions = {}) {
     }
   });
 
-  app.get('/api/demo-workspace/audit-logs/export', requireDemoMode, (req, res, next) => {
-    try {
+  app.get(
+    '/api/demo-workspace/audit-logs/export',
+    requireDemoMode,
+    demoExportRateLimiter,
+    (req, res, next) => {
       const sessionId = resolveDemoSessionId(req, res);
       const strParam = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-      const rawFormat = (strParam(req.query.format) || 'csv').trim().toLowerCase();
-      if (rawFormat !== 'csv' && rawFormat !== 'json') {
-        return res.status(400).json({ error: 'Unsupported export format. Use "csv" or "json".' });
-      }
-      const entries = demoStore.exportAuditLogs(sessionId, {
-        entityType: strParam(req.query.entityType),
-        action: strParam(req.query.action),
-        q: strParam(req.query.q),
+      void streamAuditExportResponse({
+        req,
+        res,
+        next,
+        filenamePrefix: 'quoteflow-demo-audit-logs',
+        createBatches: () =>
+          demoStore.streamAuditLogs(sessionId, {
+            entityType: strParam(req.query.entityType),
+            action: strParam(req.query.action),
+            q: strParam(req.query.q),
+          }),
       });
-      res.setHeader('Cache-Control', 'private, no-store');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      if (rawFormat === 'json') {
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('Content-Disposition', 'attachment; filename="quoteflow-demo-audit-logs.json"');
-        return res.send(
-          JSON.stringify(
-            { exportedAt: new Date().toISOString(), count: entries.length, entries },
-            null,
-            2
-          )
-        );
-      }
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="quoteflow-demo-audit-logs.csv"');
-      return res.send(buildAuditLogsCsv(entries));
-    } catch (err) {
-      next(err);
     }
-  });
+  );
 
   app.post(
     '/api/demo-workspace/rfqs/:rfqId/quotes/extract',
@@ -1586,12 +1847,25 @@ export async function createApp(options: AppOptions = {}) {
         }
         const issued = await store.createEmailVerificationToken(req.auth!.user.id);
         const verifyUrl = `${getAppBaseUrl(req)}/?verify=${encodeURIComponent(issued.rawToken)}`;
-        await emailProvider.send({
-          to: issued.email,
-          subject: 'Verify your NORUS QUOTEFLOW email',
-          text: `Hello ${issued.fullName},\n\nVerify your email address using this link (valid for 24 hours):\n${verifyUrl}\n`,
-        });
-        res.json({ ok: true });
+        try {
+          await emailProvider.send({
+            to: issued.email,
+            subject: 'Verify your NORUS QUOTEFLOW email',
+            text: `Hello ${issued.fullName},\n\nVerify your email address using this link (valid for 24 hours):\n${verifyUrl}\n`,
+          });
+          return res.json({ ok: true, verificationEmailSent: true });
+        } catch (emailErr) {
+          logEvent('warn', 'resend_verification_email_failed', {
+            requestId: req.requestId,
+            userId: req.auth!.user.id,
+            error: redactSensitiveText(emailErr instanceof Error ? emailErr.message : String(emailErr)),
+          });
+          return res.status(502).json({
+            error: 'Verification email delivery failed right now. Please retry shortly.',
+            verificationEmailSent: false,
+            requestId: req.requestId,
+          });
+        }
       } catch (err) {
         next(err);
       }
@@ -1642,7 +1916,7 @@ export async function createApp(options: AppOptions = {}) {
     }
   });
 
-  app.get('/api/auth/sessions', requireAuth, async (req, res, next) => {
+  app.get('/api/auth/sessions', requireAuth, readRateLimiter, async (req, res, next) => {
     try {
       const list = await store.listUserSessions(req.auth!.user.id, req.auth!.sessionId);
       res.json({ sessions: list });
@@ -1655,6 +1929,7 @@ export async function createApp(options: AppOptions = {}) {
     '/api/auth/sessions/:sessionId',
     requireAuth,
     requireCsrf,
+    mutationRateLimiter,
     async (req, res, next) => {
       try {
         await store.revokeSessionById(req.auth!.user.id, req.params.sessionId);
@@ -1694,26 +1969,33 @@ export async function createApp(options: AppOptions = {}) {
     }
   );
 
-  app.post('/api/organizations/switch', requireAuth, requireCsrf, async (req, res, next) => {
-    try {
-      const { organizationId } = req.body || {};
-      if (typeof organizationId !== 'string' || !organizationId.trim()) {
-        return res.status(400).json({ error: 'organizationId is required.' });
+  app.post(
+    '/api/organizations/switch',
+    requireAuth,
+    requireCsrf,
+    orgSwitchRateLimiter,
+    async (req, res, next) => {
+      try {
+        const { organizationId } = req.body || {};
+        if (typeof organizationId !== 'string' || !organizationId.trim()) {
+          return res.status(400).json({ error: 'organizationId is required.' });
+        }
+        const org = await store.switchActiveOrganization({
+          sessionId: req.auth!.sessionId,
+          userId: req.auth!.user.id,
+          organizationId: organizationId.trim(),
+        });
+        res.json({ organization: org });
+      } catch (err) {
+        next(err);
       }
-      const org = await store.switchActiveOrganization({
-        sessionId: req.auth!.sessionId,
-        userId: req.auth!.user.id,
-        organizationId: organizationId.trim(),
-      });
-      res.json({ organization: org });
-    } catch (err) {
-      next(err);
     }
-  });
+  );
 
   app.get(
     '/api/organizations/current/members',
     requireAuth,
+    readRateLimiter,
     requireOrgAndPermission('workspace:read'),
     async (req, res, next) => {
       try {
@@ -1776,6 +2058,7 @@ export async function createApp(options: AppOptions = {}) {
   app.get(
     '/api/organizations/current/invitations',
     requireAuth,
+    readRateLimiter,
     requireOrgAndPermission('org:members:invite'),
     async (req, res, next) => {
       try {
@@ -1805,16 +2088,147 @@ export async function createApp(options: AppOptions = {}) {
           invitedByUserId: req.auth!.user.id,
           actorName: req.auth!.user.fullName,
           actorRole: org.role,
+          initialStatus: 'sending',
         });
 
         const inviteUrl = `${getAppBaseUrl(req)}/?invite=${encodeURIComponent(created.rawToken)}`;
-        await emailProvider.send({
-          to: created.invitation.email,
-          subject: `Invitation to join ${created.organizationName} on NORUS QUOTEFLOW`,
-          text: `${req.auth!.user.fullName} invited you to join ${created.organizationName} as ${created.invitation.role}.\n\nAccept your invitation:\n${inviteUrl}\n`,
+        try {
+          await emailProvider.send({
+            to: created.invitation.email,
+            subject: `Invitation to join ${created.organizationName} on NORUS QUOTEFLOW`,
+            text: `${req.auth!.user.fullName} invited you to join ${created.organizationName} as ${created.invitation.role}.\n\nAccept your invitation:\n${inviteUrl}\n`,
+          });
+        } catch (emailErr) {
+          let failedInvitation = { ...created.invitation, status: 'delivery_failed' as const };
+          if (typeof store.markInvitationDeliveryFailed === 'function') {
+            try {
+              const updated = await store.markInvitationDeliveryFailed({
+                organizationId: org.id,
+                invitationId: created.invitation.id,
+                actorUserId: req.auth!.user.id,
+                actorName: req.auth!.user.fullName,
+                actorRole: org.role,
+              });
+              failedInvitation = { ...updated, status: 'delivery_failed' };
+            } catch (markErr) {
+              logEvent('error', 'invitation_mark_delivery_failed_error', {
+                requestId: req.requestId,
+                invitationId: created.invitation.id,
+                organizationId: org.id,
+                error: redactSensitiveText(
+                  markErr instanceof Error ? markErr.message : String(markErr)
+                ),
+              });
+            }
+          }
+          logEvent('warn', 'invitation_email_failed', {
+            requestId: req.requestId,
+            invitationId: created.invitation.id,
+            organizationId: org.id,
+            error: redactSensitiveText(
+              emailErr instanceof Error ? emailErr.message : String(emailErr)
+            ),
+          });
+          return res.status(502).json({
+            error:
+              'Invitation saved, but email delivery failed. Retry delivery from Team Invitations.',
+            emailSent: false,
+            invitation: failedInvitation,
+            requestId: req.requestId,
+          });
+        }
+
+        let finalInvitation = created.invitation;
+        if (typeof store.markInvitationDelivered === 'function') {
+          finalInvitation = await store.markInvitationDelivered({
+            organizationId: org.id,
+            invitationId: created.invitation.id,
+          });
+        }
+
+        res.status(201).json({ invitation: finalInvitation, emailSent: true });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/organizations/current/invitations/:invitationId/retry',
+    requireAuth,
+    requireCsrf,
+    mutationRateLimiter,
+    requireOrgAndPermission('org:members:invite'),
+    requireVerifiedEmail,
+    async (req, res, next) => {
+      try {
+        const org = req.auth!.activeOrganization!;
+        if (typeof store.prepareInvitationForRetry !== 'function') {
+          return res.status(501).json({ error: 'Invitation retry is not supported by active store.' });
+        }
+        const prepared = await store.prepareInvitationForRetry({
+          organizationId: org.id,
+          invitationId: req.params.invitationId,
+          actorUserId: req.auth!.user.id,
+          actorName: req.auth!.user.fullName,
+          actorRole: org.role,
         });
 
-        res.status(201).json({ invitation: created.invitation });
+        const inviteUrl = `${getAppBaseUrl(req)}/?invite=${encodeURIComponent(prepared.rawToken)}`;
+        try {
+          await emailProvider.send({
+            to: prepared.invitation.email,
+            subject: `Invitation to join ${prepared.organizationName} on NORUS QUOTEFLOW`,
+            text: `${req.auth!.user.fullName} invited you to join ${prepared.organizationName} as ${prepared.invitation.role}.\n\nAccept your invitation:\n${inviteUrl}\n`,
+          });
+        } catch (emailErr) {
+          let failedInvitation = { ...prepared.invitation, status: 'delivery_failed' as const };
+          if (typeof store.markInvitationDeliveryFailed === 'function') {
+            try {
+              const updated = await store.markInvitationDeliveryFailed({
+                organizationId: org.id,
+                invitationId: prepared.invitation.id,
+                actorUserId: req.auth!.user.id,
+                actorName: req.auth!.user.fullName,
+                actorRole: org.role,
+              });
+              failedInvitation = { ...updated, status: 'delivery_failed' };
+            } catch (markErr) {
+              logEvent('error', 'invitation_retry_mark_failed_error', {
+                requestId: req.requestId,
+                invitationId: prepared.invitation.id,
+                organizationId: org.id,
+                error: redactSensitiveText(
+                  markErr instanceof Error ? markErr.message : String(markErr)
+                ),
+              });
+            }
+          }
+          logEvent('warn', 'invitation_retry_email_failed', {
+            requestId: req.requestId,
+            invitationId: prepared.invitation.id,
+            organizationId: org.id,
+            error: redactSensitiveText(
+              emailErr instanceof Error ? emailErr.message : String(emailErr)
+            ),
+          });
+          return res.status(502).json({
+            error: 'Invitation email delivery retry failed. Please try again shortly.',
+            emailSent: false,
+            invitation: failedInvitation,
+            requestId: req.requestId,
+          });
+        }
+
+        const delivered =
+          typeof store.markInvitationDelivered === 'function'
+            ? await store.markInvitationDelivered({
+                organizationId: org.id,
+                invitationId: prepared.invitation.id,
+              })
+            : { ...prepared.invitation, status: 'pending' as const };
+
+        res.json({ invitation: delivered, emailSent: true });
       } catch (err) {
         next(err);
       }
@@ -1844,27 +2258,34 @@ export async function createApp(options: AppOptions = {}) {
     }
   );
 
-  app.post('/api/invitations/accept', requireAuth, requireCsrf, async (req, res, next) => {
-    try {
-      const { token } = req.body || {};
-      const org = await store.acceptInvitation({
-        userId: req.auth!.user.id,
-        userEmail: req.auth!.user.email,
-        userName: req.auth!.user.fullName,
-        sessionId: req.auth!.sessionId,
-        rawToken: typeof token === 'string' ? token.trim() : '',
-      });
-      res.json({ organization: org });
-    } catch (err) {
-      next(err);
+  app.post(
+    '/api/invitations/accept',
+    requireAuth,
+    requireCsrf,
+    inviteAcceptRateLimiter,
+    async (req, res, next) => {
+      try {
+        const { token } = req.body || {};
+        const org = await store.acceptInvitation({
+          userId: req.auth!.user.id,
+          userEmail: req.auth!.user.email,
+          userName: req.auth!.user.fullName,
+          sessionId: req.auth!.sessionId,
+          rawToken: typeof token === 'string' ? token.trim() : '',
+        });
+        res.json({ organization: org });
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   // ==================== TENANT PROCUREMENT ROUTES ====================
 
   app.get(
     '/api/workspace',
     requireAuth,
+    readRateLimiter,
     requireOrgAndPermission('workspace:read'),
     async (req, res, next) => {
       try {
@@ -1905,6 +2326,7 @@ export async function createApp(options: AppOptions = {}) {
   app.get(
     '/api/organization/usage',
     requireAuth,
+    readRateLimiter,
     requireOrgAndPermission('workspace:read'),
     async (req, res, next) => {
       try {
@@ -1965,6 +2387,7 @@ export async function createApp(options: AppOptions = {}) {
   app.get(
     '/api/rfqs/:rfqId',
     requireAuth,
+    readRateLimiter,
     requireOrgAndPermission('workspace:read'),
     async (req, res, next) => {
       try {
@@ -2167,6 +2590,7 @@ export async function createApp(options: AppOptions = {}) {
   app.get(
     '/api/audit-logs',
     requireAuth,
+    readRateLimiter,
     requireOrgAndPermission('workspace:read'),
     async (req, res, next) => {
       try {
@@ -2191,40 +2615,34 @@ export async function createApp(options: AppOptions = {}) {
   app.get(
     '/api/audit-logs/export',
     requireAuth,
+    auditExportRateLimiter,
     requireOrgAndPermission('workspace:read'),
-    async (req, res, next) => {
-      try {
-        const org = req.auth!.activeOrganization!;
-        const strParam = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-        const rawFormat = (strParam(req.query.format) || 'csv').trim().toLowerCase();
-        if (rawFormat !== 'csv' && rawFormat !== 'json') {
-          return res.status(400).json({ error: 'Unsupported export format. Use "csv" or "json".' });
-        }
-        const entries = await store.exportAuditLogs({
-          organizationId: org.id,
-          entityType: strParam(req.query.entityType),
-          action: strParam(req.query.action),
-          q: strParam(req.query.q),
-        });
-        res.setHeader('Cache-Control', 'private, no-store');
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        if (rawFormat === 'json') {
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('Content-Disposition', 'attachment; filename="quoteflow-audit-logs.json"');
-          return res.send(
-            JSON.stringify(
-              { exportedAt: new Date().toISOString(), count: entries.length, entries },
-              null,
-              2
-            )
-          );
-        }
-        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-        res.setHeader('Content-Disposition', 'attachment; filename="quoteflow-audit-logs.csv"');
-        return res.send(buildAuditLogsCsv(entries));
-      } catch (err) {
-        next(err);
-      }
+    (req, res, next) => {
+      const org = req.auth!.activeOrganization!;
+      const strParam = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+      const queryParams = {
+        organizationId: org.id,
+        entityType: strParam(req.query.entityType),
+        action: strParam(req.query.action),
+        q: strParam(req.query.q),
+      };
+      void streamAuditExportResponse({
+        req,
+        res,
+        next,
+        filenamePrefix: 'quoteflow-audit-logs',
+        createBatches: () => {
+          if (typeof store.streamAuditLogs === 'function') {
+            return store.streamAuditLogs(queryParams);
+          }
+          return (async function* () {
+            const entries = await store.exportAuditLogs(queryParams);
+            for (let i = 0; i < entries.length; i += 500) {
+              yield entries.slice(i, i + 500);
+            }
+          })();
+        },
+      });
     }
   );
 
@@ -2648,6 +3066,7 @@ export async function createApp(options: AppOptions = {}) {
   app.get(
     '/api/documents/:docId/signed-url',
     requireAuth,
+    documentReadRateLimiter,
     requireOrgAndPermission('document:download'),
     async (req, res, next) => {
       try {
@@ -2675,7 +3094,7 @@ export async function createApp(options: AppOptions = {}) {
     }
   );
 
-  app.get('/api/documents/:docId/content', async (req, res, next) => {
+  app.get('/api/documents/:docId/content', documentReadRateLimiter, async (req, res, next) => {
     try {
       const orgParam = typeof req.query.org === 'string' ? req.query.org : '';
       const expParam = typeof req.query.exp === 'string' ? Number(req.query.exp) : NaN;

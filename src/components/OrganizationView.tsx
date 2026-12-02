@@ -156,11 +156,31 @@ export function OrganizationView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
       });
-      setNotice(`Invitation issued to ${inviteEmail.trim()} as ${inviteRole}.`);
+      setNotice(`Invitation sent to ${inviteEmail.trim()} as ${inviteRole}.`);
       setInviteEmail('');
       await loadData();
     } catch (err) {
+      await loadData().catch(() => undefined);
       setError(err instanceof Error ? err.message : 'Failed to issue invitation.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRetryInvitation = async (inv: OrganizationInvitation) => {
+    if (busyKey) return;
+    setError(null);
+    setNotice(null);
+    try {
+      setBusyKey(`retry-${inv.id}`);
+      await onApiJson(`/api/organizations/current/invitations/${inv.id}/retry`, {
+        method: 'POST',
+      });
+      setNotice(`Invitation email delivered to ${inv.email}.`);
+      await loadData();
+    } catch (err) {
+      await loadData().catch(() => undefined);
+      setError(err instanceof Error ? err.message : 'Failed to retry invitation email.');
     } finally {
       setBusyKey(null);
     }
@@ -239,8 +259,16 @@ export function OrganizationView({
     setNotice(null);
     try {
       setBusyKey('verify-resend');
-      await onApiJson('/api/auth/resend-verification', { method: 'POST' });
-      setNotice(`Verification link sent to ${user.email}.`);
+      const res = await onApiJson<{ ok: boolean; alreadyVerified?: boolean }>(
+        '/api/auth/resend-verification',
+        { method: 'POST' }
+      );
+      if (res.alreadyVerified) {
+        setNotice('Your email address is already verified.');
+        await onRefreshAuthAndWorkspace();
+      } else {
+        setNotice(`Verification link sent to ${user.email}.`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send verification email.');
     } finally {
@@ -543,19 +571,47 @@ export function OrganizationView({
                       >
                         <div className="min-w-0">
                           <div className="font-mono truncate text-[#0F172A]">{inv.email}</div>
-                          <div className="text-[11px] text-[#475569]">
-                            {inv.role} · {inv.status}
+                          <div className="text-[11px] text-[#475569] flex items-center gap-1.5">
+                            <span>{inv.role} ·</span>
+                            <span
+                              className={
+                                inv.status === 'delivery_failed'
+                                  ? 'text-[#DC2626] font-semibold'
+                                  : inv.status === 'accepted'
+                                    ? 'text-[#059669] font-semibold'
+                                    : ''
+                              }
+                            >
+                              {inv.status === 'delivery_failed'
+                                ? 'Delivery Failed'
+                                : inv.status === 'sending'
+                                  ? 'Sending...'
+                                  : inv.status}
+                            </span>
                           </div>
                         </div>
-                        {inv.status === 'pending' && (
-                          <button
-                            onClick={() => handleRevokeInvitation(inv.id)}
-                            disabled={busyKey === `inv-${inv.id}`}
-                            className="text-[11px] text-[#DC2626] hover:underline shrink-0"
-                          >
-                            Revoke
-                          </button>
-                        )}
+                        <div className="flex items-center gap-2 shrink-0">
+                          {inv.status === 'delivery_failed' && (
+                            <button
+                              type="button"
+                              onClick={() => handleRetryInvitation(inv)}
+                              disabled={busyKey === `retry-${inv.id}`}
+                              className="text-[11px] font-medium text-[#0F4C81] hover:underline disabled:opacity-50"
+                            >
+                              {busyKey === `retry-${inv.id}` ? 'Retrying...' : 'Retry Send'}
+                            </button>
+                          )}
+                          {(inv.status === 'pending' || inv.status === 'delivery_failed') && (
+                            <button
+                              type="button"
+                              onClick={() => handleRevokeInvitation(inv.id)}
+                              disabled={busyKey === `inv-${inv.id}`}
+                              className="text-[11px] text-[#DC2626] hover:underline disabled:opacity-50"
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
