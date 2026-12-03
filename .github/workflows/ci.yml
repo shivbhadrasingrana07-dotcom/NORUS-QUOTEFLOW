@@ -258,7 +258,6 @@ jobs:
       TEST_SQL_PASSWORD: ci_test_password
       TEST_SQL_DB_NAME: quoteflow_test
       TEST_SQL_SSL: 'false'
-      SESSION_SECRET: ci-prod-csp-e2e-session-secret-0123456789abcdef0123456789abcdef
 
     steps:
       - name: Checkout repository
@@ -287,4 +286,11 @@ jobs:
         run: npm run build
 
       - name: Run PostgreSQL 16 production-mode enforced CSP browser smoke
-        run: node --import tsx tests/browserProdCspPG16E2E.mjs
+        run: |
+          SESSION_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          RATE_LIMIT_HMAC_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          while [ "$RATE_LIMIT_HMAC_SECRET" = "$SESSION_SECRET" ]; do
+            RATE_LIMIT_HMAC_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          done
+          export SESSION_SECRET RATE_LIMIT_HMAC_SECRET
+          node --import tsx tests/browserProdCspPG16E2E.mjs

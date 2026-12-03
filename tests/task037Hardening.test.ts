@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
@@ -8,7 +9,7 @@ import assert from 'node:assert/strict';
 import { eq } from 'drizzle-orm';
 import { createApp, type AppOptions } from '../server.ts';
 import { DemoStoreError, DemoWorkspaceStore } from '../server/demoWorkspace.ts';
-import type { EmailMessage, EmailProvider } from '../server/emailService.ts';
+import { DevOutboxEmailProvider, type EmailMessage, type EmailProvider } from '../server/emailService.ts';
 import { recomputeQuotation, validateQuotationDiscounts } from '../server/normalization.ts';
 import { LocalPrivateStorageProvider } from '../server/objectStorage.ts';
 import { PgDataStore, StoreError } from '../server/pgStore.ts';
@@ -877,6 +878,159 @@ test('Phase E: Stores reject excess discounts, prevent negative landed costs, bl
   });
   assert.ok(updatedValid.totalLandedCost >= 0);
   assert.ok(updatedValid.lines.every((l) => l.normalizedUnitLanded === null || l.normalizedUnitLanded >= 0));
+});
+
+test('Task 037.1: production CSP_MODE=enforce requires distinct RATE_LIMIT_HMAC_SECRET, fails closed otherwise, and serves enforced headers with S3 readiness', async () => {
+  const prevEnv: Record<string, string | undefined> = {
+    NODE_ENV: process.env.NODE_ENV,
+    CSP_MODE: process.env.CSP_MODE,
+    DEMO_MODE: process.env.DEMO_MODE,
+    FIREBASE_CHECK_REVOKED: process.env.FIREBASE_CHECK_REVOKED,
+    APP_URL: process.env.APP_URL,
+    SESSION_SECRET: process.env.SESSION_SECRET,
+    RATE_LIMIT_HMAC_SECRET: process.env.RATE_LIMIT_HMAC_SECRET,
+    STORAGE_PROVIDER: process.env.STORAGE_PROVIDER,
+    S3_ENDPOINT: process.env.S3_ENDPOINT,
+    S3_REGION: process.env.S3_REGION,
+    S3_BUCKET: process.env.S3_BUCKET,
+    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
+  };
+
+  const mockS3 = http.createServer((req, res) => {
+    if (req.method === 'GET' && (req.url || '').includes('/.healthcheck')) {
+      res.statusCode = 404;
+      res.end('Not Found');
+      return;
+    }
+    res.statusCode = 404;
+    res.end('Not Found');
+  });
+  await new Promise<void>((resolve) => mockS3.listen(0, '127.0.0.1', resolve));
+  const mockS3Port = (mockS3.address() as AddressInfo).port;
+
+  let appServer: http.Server | null = null;
+  try {
+    const sessionSecret = crypto.randomBytes(32).toString('hex');
+    let hmacSecret = crypto.randomBytes(32).toString('hex');
+    while (hmacSecret === sessionSecret) {
+      hmacSecret = crypto.randomBytes(32).toString('hex');
+    }
+
+    process.env.NODE_ENV = 'production';
+    process.env.CSP_MODE = 'enforce';
+    process.env.DEMO_MODE = 'false';
+    process.env.FIREBASE_CHECK_REVOKED = 'true';
+    process.env.APP_URL = 'http://127.0.0.1:3000';
+    process.env.SESSION_SECRET = sessionSecret;
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ENDPOINT = `http://127.0.0.1:${mockS3Port}`;
+    process.env.S3_REGION = 'auto';
+    process.env.S3_BUCKET = 'norus-task037-1-test';
+    process.env.S3_ACCESS_KEY_ID = 'test-access-key-01';
+    process.env.S3_SECRET_ACCESS_KEY = 'test-secret-key-0123456789abcdef';
+
+    const mockDb = {
+      execute: async () => ({ rows: [{ ok: 1 }] }),
+    } as unknown as AppOptions['db'];
+
+    // 1. Missing RATE_LIMIT_HMAC_SECRET still fails closed
+    delete process.env.RATE_LIMIT_HMAC_SECRET;
+    await assert.rejects(
+      () =>
+        createApp({
+          enableVite: false,
+          db: mockDb,
+          rateLimitStore: new MemoryRateLimitStore(),
+          emailProvider: new DevOutboxEmailProvider(),
+          appUrl: 'http://127.0.0.1:3000',
+          demoMode: false,
+        }),
+      /RATE_LIMIT_HMAC_SECRET/
+    );
+
+    // 2. RATE_LIMIT_HMAC_SECRET equal to SESSION_SECRET still fails closed
+    process.env.RATE_LIMIT_HMAC_SECRET = sessionSecret;
+    await assert.rejects(
+      () =>
+        createApp({
+          enableVite: false,
+          db: mockDb,
+          rateLimitStore: new MemoryRateLimitStore(),
+          emailProvider: new DevOutboxEmailProvider(),
+          appUrl: 'http://127.0.0.1:3000',
+          demoMode: false,
+        }),
+      /RATE_LIMIT_HMAC_SECRET/
+    );
+
+    // 3. Distinct runtime-generated secret succeeds cleanly and emits enforced CSP + readiness
+    process.env.RATE_LIMIT_HMAC_SECRET = hmacSecret;
+    const app = await createApp({
+      enableVite: false,
+      db: mockDb,
+      rateLimitStore: new MemoryRateLimitStore(),
+      emailProvider: new DevOutboxEmailProvider(),
+      appUrl: 'http://127.0.0.1:3000',
+      demoMode: false,
+    });
+    appServer = http.createServer(app);
+    await new Promise<void>((resolve) => appServer!.listen(0, '127.0.0.1', resolve));
+    const port = (appServer.address() as AddressInfo).port;
+
+    const readyRes = await fetch(`http://127.0.0.1:${port}/api/health/ready`);
+    assert.equal(readyRes.status, 200);
+    const csp = readyRes.headers.get('content-security-policy');
+    assert.ok(csp, 'Expected enforcing Content-Security-Policy header');
+    assert.equal(readyRes.headers.get('content-security-policy-report-only'), null);
+    const scriptSrc =
+      csp
+        .split(';')
+        .map((d) => d.trim())
+        .find((d) => d.startsWith('script-src ')) || '';
+    assert.ok(scriptSrc.length > 0);
+    assert.equal(scriptSrc.includes("'unsafe-inline'"), false);
+    assert.ok(readyRes.headers.get('strict-transport-security'));
+
+    const readyBody = (await readyRes.json()) as {
+      status: string;
+      checks: { database: { ok: boolean }; storage: { ok: boolean; mode: string } };
+    };
+    assert.equal(readyBody.status, 'ready');
+    assert.equal(readyBody.checks.database.ok, true);
+    assert.equal(readyBody.checks.storage.ok, true);
+    assert.equal(readyBody.checks.storage.mode, 's3');
+
+    // 4. Verify CI workflow and PG16 browser smoke script generate distinct runtime secrets cleanly
+    const ciYml = fs.readFileSync(path.resolve(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
+    const prodJobSlice = ciYml.slice(ciYml.indexOf('prod-csp-pg-e2e:'));
+    assert.ok(prodJobSlice.includes('RATE_LIMIT_HMAC_SECRET'));
+    assert.ok(prodJobSlice.includes('randomBytes(32)'));
+    assert.equal(prodJobSlice.includes('ci-only-prod-csp-smoke-session-secret'), false);
+
+    const e2eScript = fs.readFileSync(
+      path.resolve(process.cwd(), 'tests/browserProdCspPG16E2E.mjs'),
+      'utf8'
+    );
+    assert.ok(e2eScript.includes('if (!process.env.RATE_LIMIT_HMAC_SECRET)'));
+    assert.ok(e2eScript.includes('crypto.randomBytes(32).toString(\'hex\')'));
+    assert.equal(e2eScript.includes('ci-only-prod-csp-smoke-session-secret'), false);
+  } finally {
+    if (appServer) {
+      await new Promise<void>((resolve) => {
+        appServer!.closeAllConnections?.();
+        appServer!.close(() => resolve());
+      });
+    }
+    await new Promise<void>((resolve) => {
+      mockS3.closeAllConnections?.();
+      mockS3.close(() => resolve());
+    });
+    for (const [key, val] of Object.entries(prevEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  }
 });
 
 // ============================================================================

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -131,8 +132,15 @@ async function runProdCspPg16E2E() {
   process.env.S3_BUCKET = 'norus-ci-csp-smoke';
   process.env.S3_ACCESS_KEY_ID = 'ci-smoke-access-key-01';
   process.env.S3_SECRET_ACCESS_KEY = 'ci-smoke-secret-key-0123456789abcdef';
-  if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
-    process.env.SESSION_SECRET = 'prod-csp-pg16-smoke-session-secret-0123456789abcdef';
+  if (!process.env.SESSION_SECRET) {
+    process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+  }
+  if (!process.env.RATE_LIMIT_HMAC_SECRET) {
+    let generatedHmacSecret = crypto.randomBytes(32).toString('hex');
+    while (generatedHmacSecret === process.env.SESSION_SECRET) {
+      generatedHmacSecret = crypto.randomBytes(32).toString('hex');
+    }
+    process.env.RATE_LIMIT_HMAC_SECRET = generatedHmacSecret;
   }
   if (!process.env.APP_URL) {
     process.env.APP_URL = 'http://127.0.0.1:3000';
@@ -239,8 +247,11 @@ async function runProdCspPg16E2E() {
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
         const text = msg.text();
-        // Ignore the deliberate inline script probe rejection after negative control
-        if (text.includes('Refused to execute inline script') && windowIsProbingCsp) {
+        // Ignore the deliberate inline script probe rejection during the negative control probe
+        const isInlineProbeCspMsg =
+          text.includes('Refused to execute inline script') ||
+          text.includes('Executing inline script violates the following Content Security Policy directive');
+        if (isInlineProbeCspMsg && windowIsProbingCsp) {
           return;
         }
         consoleErrors.push(text);
@@ -264,7 +275,9 @@ async function runProdCspPg16E2E() {
       .waitFor({ state: 'visible' });
 
     await page.locator('header nav').getByRole('link', { name: 'Contact' }).click();
-    await page.getByText('Contact NORUS QUOTEFLOW').waitFor({ state: 'visible' });
+    await page
+      .getByText('Schedule a product demonstration or manufacturing pilot discussion.')
+      .waitFor({ state: 'visible' });
 
     const publicViolations = await page.evaluate(() => window.__cspViolations || []);
     assert.deepEqual(
@@ -353,8 +366,8 @@ async function runProdCspPg16E2E() {
     await page
       .getByPlaceholder('e.g., Q1 Sheet Metal Enclosure & Hardware Batch')
       .fill(testRfqTitle);
-    await page.getByPlaceholder('Item description *').first().fill('SS316L Flange DN50');
-    await page.getByRole('button', { name: 'Create RFQ' }).click();
+    await page.getByPlaceholder('Exact specification / grade / size').first().fill('SS316L Flange DN50');
+    await page.locator('form').getByRole('button', { name: 'Create RFQ' }).click();
     await page.getByText(testRfqTitle).waitFor({ state: 'visible' });
 
     // Reload browser page to verify PG16 persistence & CSP compliance across full reload
