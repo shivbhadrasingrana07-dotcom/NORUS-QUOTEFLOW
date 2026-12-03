@@ -23,25 +23,19 @@
 
 ## 3. Staging Readiness Verification Steps
 
-### Gate A — Pre-Migration Database Snapshot & Migration (`drizzle/0000`–`0003`)
+### Gate A — Pre-Migration Database Snapshot & Consolidated Migration (`drizzle/0000`–`0004`)
 
-> **CRITICAL:** `drizzle/meta/_journal.json` tracks only `0000_illegal_major_mapleleaf.sql`. Migrations `0001`, `0002`, and `0003` are additive manual `psql` scripts outside Drizzle's journal and MUST be run in strict order with `-v ON_ERROR_STOP=1`.
+> **CRITICAL:** Use the consolidated SHA-256 ledger runner (`npm run db:migrate:schema` / `scripts/apply-pg-migrations.ts`) to keep `public.schema_migrations`, `0000`–`0004`, and `0001` preflight checks synchronized under PostgreSQL advisory lock `842910384722`. Always run against a verified recent Cloud SQL snapshot.
 
 1. **Create on-demand Cloud SQL backup BEFORE running any DDL:**
-   - Capture an on-demand backup (`gcloud sql backups create --instance=<STAGING_SQL_INSTANCE> --description="pre-task029-staging-cutover"`) and record the Backup ID and timestamp.
-2. **Verify baseline schema (`0000`):**
-   - On an empty staging database, apply `drizzle/0000_illegal_major_mapleleaf.sql`. On an already-populated database, confirm the 17 baseline tables exist before proceeding.
-3. **Run Read-Only Preflight (`0001_tenant_integrity_preflight.sql`):**
-   - Execute `psql ... -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity_preflight.sql`.
-   - **Expected outcome:** Queries 1 and 2 return `0` duplicate supplier rows; Query 3 returns `0` across every `bad_*` column. (Query 4 is informational only.)
-   - **Stop condition:** If any preflight count is `> 0`, STOP immediately; do not apply `0001_tenant_integrity.sql`.
-4. **Apply `0001`–`0003` in order:**
-   - Check `pg_constraint` first if re-running against an existing DB (`0001` constraint additions are not `IF NOT EXISTS`).
-   - Run `drizzle/0001_tenant_integrity.sql` (`BEGIN;...COMMIT;`).
-   - Run `drizzle/0002_usage_quotas_and_tokens.sql` (`BEGIN;...COMMIT;`).
-   - Run `drizzle/0003_storage_deletion_outbox.sql` (`BEGIN;...COMMIT;`).
-5. **Verify schema completeness (read-only query):**
-   - Confirm all 21 expected tables exist (`users`, `organizations`, `organization_memberships`, `invitations`, `sessions`, `suppliers`, `catalog_items`, `price_history`, `rfqs`, `rfq_items`, `stored_documents`, `quotations`, `quotation_lines`, `awards`, `award_allocations`, `audit_logs`, `rate_limit_buckets`, `organization_monthly_usage`, `ai_extraction_reservations`, `ai_token_usage_logs`, `storage_deletion_outbox`) and all 4 indexes exist on `storage_deletion_outbox`.
+   - Capture an on-demand backup (`gcloud sql backups create --instance=<STAGING_SQL_INSTANCE> --description="pre-staging-cutover"`) and record the Backup ID and timestamp.
+2. **Inspect schema ledger & baseline if upgrading a legacy `0000`-only DB:**
+   - Run `npm run db:migrate:schema -- --status` against the staging Cloud SQL connection.
+   - If upgrading an existing database whose baseline `0000` tables already exist without a `schema_migrations` record, run `npm run db:migrate:schema -- --baseline=0000` (or verify `drizzle/0001_tenant_integrity_preflight.sql` manually first).
+3. **Run Read-Only Preflight (`0001_tenant_integrity_preflight.sql`) & Apply (`0000`–`0004`):**
+   - `npm run db:migrate:schema -- --apply` automatically runs `0001` duplicate-supplier & cross-org preflight assertions inside transactions (stopping cleanly if any count `> 0`) and executes remaining migrations `0001`–`0004` transactionally while recording SHA-256 checksums in `public.schema_migrations`.
+4. **Verify schema completeness (read-only query):**
+   - Confirm all 21 application tables exist (`users`, `organizations`, `organization_memberships`, `invitations`, `sessions`, `suppliers`, `catalog_items`, `price_history`, `rfqs`, `rfq_items`, `stored_documents`, `quotations`, `quotation_lines`, `awards`, `award_allocations`, `audit_logs`, `rate_limit_buckets`, `organization_monthly_usage`, `ai_extraction_reservations`, `ai_token_usage_logs`, `storage_deletion_outbox`) plus `public.schema_migrations`, `suppliers_org_active_idx`, and `audit_logs_org_created_id_idx`.
 
 ### Gate B — Fail-Closed Environment & Secret Readiness
 

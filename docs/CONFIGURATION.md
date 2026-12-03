@@ -127,20 +127,20 @@
 - [ ] Verify rate-limit `429` spikes vs. auth failures (`authRateLimiter`), Gemini API quota usage/latency, and S3 bucket storage growth.
 - [ ] Confirm `ops:maintenance` (in-process or Cloud Scheduler) completes without `advisory lock` contention and purges expired `sessions` / `rate_limit_buckets` / orphaned `stored_documents` on schedule.
 
-## Current Staging Readiness Snapshot (Task 014 Non-Mutating Audit)
+## Current Staging Readiness Snapshot (Task 038 Engineering Closure Audit)
 
 | Prerequisite | Status | Observed Evidence |
 | :--- | :--- | :--- |
 | Cloud SQL backup & recovery procedure | `NOT CONFIGURED` / `UNKNOWN / CANNOT VERIFY` | Runbook documented above; live GCP PITR/snapshots not inspectable from sandbox |
-| `0001`, `0002` & `0003` migration status | `NOT CONFIGURED` *(0001 CI PG16 Verified; 0002 Added to CI; 0003 Authored Task 025)* | `0001` passed CI Run `#12`; `0002` authored in Task 017; `0003` authored in Task 025; none applied to live Cloud SQL |
+| `0000`–`0004` migration status | `NOT CONFIGURED ON CLOUD SQL` *(Verified in CI Run `#35`)* | Consolidated runner `npm run db:migrate:schema` (`0000`–`0004` apply / rollback / re-apply + `schema_migrations` + `21` tables) passed PG16 CI Run `#35` (`1977956c`); not yet applied to live Cloud SQL |
 | Organization owner bootstrap | `NOT CONFIGURED` | `scripts/bootstrap-org-owner.ts` present; `org-kalyani-hydraulics` awaits founder claim |
 | Private S3/R2 storage | `NOT CONFIGURED` | Local dev/test defaults `local`; `NODE_ENV=production` fails closed unless `STORAGE_PROVIDER=s3` + `S3_*` configured |
 | Resend verified email domain | `NOT CONFIGURED` | Local dev/test uses `DevOutboxEmailProvider`; `NODE_ENV=production` fails closed unless `RESEND_API_KEY` + valid `EMAIL_FROM` configured |
-| Firebase Authorized Domains | `UNKNOWN / CANNOT VERIFY` | `googleAuthConfigured: true` locally; Firebase Console domain list requires console inspection |
-| `CSP_MODE=enforce` | `NOT CONFIGURED` | `CSP_MODE` unset (defaults to `report-only` in `NODE_ENV=production`) |
+| Firebase Authorized Domains | `UNKNOWN / CANNOT VERIFY` | `googleAuthConfigured: true` locally; Firebase Console domain list & Identity Toolkit IAM require console verification |
+| `CSP_MODE=enforce` | `NOT CONFIGURED` *(Verified in CI `prod-csp-pg-e2e`)* | Verified end-to-end against PG16 in CI Run `#35`; production Cloud Run env defaults `report-only` until `CSP_MODE=enforce` is set |
 | `ERROR_WEBHOOK_URL` & monitoring | `NOT CONFIGURED` | `ERROR_WEBHOOK_URL` unset; external Cloud Monitoring uptime alerts unverified |
-| Staging Gemini schema validation | `BLOCKED` / `NOT CONFIGURED` | Shell `GEMINI_API_KEY` & `RUN_LIVE_GEMINI_TESTS` unset (`1` live test skipped locally) |
-| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` | Route implemented (`server.ts:762`); intentionally not probed against live Cloud SQL in read-only audit |
+| Staging Gemini schema validation | `BLOCKED` / `NOT CONFIGURED` | Shell `GEMINI_API_KEY` & `RUN_LIVE_GEMINI_TESTS` unset (`1` live test skipped locally & in CI) |
+| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` *(Code Verified)* | Route implemented (`server.ts:1076`, verified in CI `prod-csp-pg-e2e`); intentionally not probed against live Cloud SQL in sandbox |
 
 ## Organization Usage Quota Policy (`server/usagePolicy.ts` — Task 017)
 

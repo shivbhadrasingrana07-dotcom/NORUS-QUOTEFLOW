@@ -38,17 +38,19 @@ One test in `tests/extractionValidation.test.ts` (`Live Gemini API extraction sm
 RUN_LIVE_GEMINI_TESTS=true GEMINI_API_KEY="your-key" npm test
 ```
 
-## Latest Verification Scope (Task 037 — Pre-Pilot Hardening, Consolidated Migration Runner & PG16 Production CSP Smoke)
-- **VERIFIED (Local Sandbox Execution — Task 037):**
+## Latest Verification Scope (Task 038 — Final Engineering Closure & Verified PG16 CI Run `#35`)
+- **VERIFIED ON REMOTE CI (`main` @ `1977956c`, GitHub Actions Run `#35`, `47169274190`):**
+  - **`verify` (`postgres:16-alpine`):** Executed consolidated `npm run db:migrate:schema -- --apply`, idempotency re-apply, `--rollback-to=0000 --confirm-destructive-rollback`, re-apply, `schema_migrations` + `21`-table SQL assertions, `npm run lint`, full `npm test` against real PostgreSQL 16, and `npm run build` — **Conclusion: `success`**.
+  - **`prod-csp-pg-e2e` (`postgres:16-alpine`):** Provisioned fresh PG16 database, applied `0000`–`0004`, booted `NODE_ENV=production` + `CSP_MODE=enforce` + `DEMO_MODE=false` + mock S3 with distinct runtime `crypto.randomBytes(32)` secrets, and passed `tests/browserProdCspPG16E2E.mjs` in Chromium — **Conclusion: `success`**.
+  - **`browser-e2e`:** Passed `tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`, and `tests/browserPublicWebsiteE2E.mjs` in headless Chromium — **Conclusion: `success`**.
+- **VERIFIED LOCALLY (Task 038 Sandbox Execution — `187/187` Parity with `1977956c`):**
   - `npm run lint` (`tsc --noEmit`): Passed with `0` errors.
-  - `npm test`: `122` total subtests across `18` `.test.ts` files (`101` passing, `0` failing, `21` skipped: `20` disposable PostgreSQL 16 integration tests + `1` live Gemini smoke test) via `scripts/run-tests.mjs`.
-  - `npm run build` (`vite build`): Succeeded (`1983` modules transformed cleanly).
-  - **Headless Chromium Browser E2E:** Passed locally for `tests/browserE2E.mjs` (`DEMO_MODE=true`), `tests/browserAuthInvitationE2E.mjs`, and `node --import tsx tests/browserPublicWebsiteE2E.mjs`.
+  - `npm test`: **`123` total subtests** across `18` `.test.ts` files (Phase 1: `91` tests [`77` pass, `0` fail, `14` skip]; Phase 2: `32` tests [`25` pass, `0` fail, `7` skip] = **`102` passing, `0` failing, `21` skipped** [`20` disposable PostgreSQL 16 integration tests + `1` live Gemini smoke test]) via `scripts/run-tests.mjs`.
+  - `npm run build` (`vite build`): Succeeded (`1,983` modules transformed cleanly into `dist/`).
+  - **Headless Chromium Browser E2E:** Passed locally for `tests/browserE2E.mjs` (`DEMO_MODE=true`), `tests/browserAuthInvitationE2E.mjs`, `node --import tsx tests/browserPublicWebsiteE2E.mjs`, and an isolated production-mode enforced CSP Chromium smoke test (`NODE_ENV=production`, `CSP_MODE=enforce`, `DEMO_MODE=false`).
   - **Refusal Guard Check:** Verified `tests/browserProdCspPG16E2E.mjs` fails fast and refuses execution cleanly when no disposable `TEST_SQL_*` / `TEST_DATABASE_URL` test database is configured.
-- **CI PIPELINE (Consolidated Migrations + `prod-csp-pg-e2e` Wired; Remote Run Pending Push):**
-  - `.github/workflows/ci.yml` executes `npm run db:migrate:schema -- --apply` / rollback / re-apply on `postgres:16-alpine`, `npm test` via `scripts/run-tests.mjs`, the `browser-e2e` job (`browserE2E.mjs`, `browserAuthInvitationE2E.mjs`, `browserPublicWebsiteE2E.mjs`), and the new `prod-csp-pg-e2e` job (`tests/browserProdCspPG16E2E.mjs`).
-- **BLOCKED / SKIPPED in Current Container (Requires External PostgreSQL 16 / Live API Key / External Infra):**
-  - Local disposable PostgreSQL 16 (`20` skipped PG subtests across `12` test files including `migrationRunner.test.ts` and `task037Hardening.test.ts`, plus `browserProdCspPG16E2E.mjs` and live `apply-pg-migrations.ts` DDL runs) and live Gemini API smoke test (`1` skipped test in `tests/extractionValidation.test.ts`). Managed Cloud SQL was intentionally never connected or mutated.
+- **BLOCKED / SKIPPED in Current Container (Requires External Live Keys / External Infra):**
+  - Local disposable PostgreSQL 16 (`20` skipped PG subtests locally — executed and passed remotely in CI Run `#35`) and live Gemini API smoke test (`1` skipped test in `tests/extractionValidation.test.ts`). Managed Cloud SQL was intentionally never connected or mutated.
 
 ### `xlsx@0.18.5` Replacement Regression Gate (Verified in Task 013)
 All four regression gates passed after uninstalling `xlsx@0.18.5`:

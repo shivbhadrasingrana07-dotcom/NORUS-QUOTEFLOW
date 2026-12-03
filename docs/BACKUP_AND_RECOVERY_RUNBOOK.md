@@ -1,14 +1,14 @@
 # Backup and Recovery Runbook — NORUS QUOTEFLOW
 
 > **Purpose:** Protect tenant procurement data, quotation files, and schema integrity across staging and production through verified backups, tested rollbacks, and durable storage recovery.
-> **Critical Rule:** Never execute DDL (`drizzle/0001`–`0003` or future migrations) against staging or production Cloud SQL without first taking and verifying a recent backup/snapshot and obtaining explicit change authorization.
+> **Critical Rule:** Never execute DDL (`drizzle/0001`–`0004` or future migrations) against staging or production Cloud SQL without first taking and verifying a recent backup/snapshot and obtaining explicit change authorization.
 
 ---
 
 ## 1. Prerequisites & Responsible Roles
 
-- **Prerequisites:** GCP Cloud SQL Admin / Backup Operator role (for `gcloud sql backups`), S3/R2 bucket versioning/lifecycle access, and `psql` connectivity via Cloud SQL Auth Proxy or authorized bastion.
-- **Responsible Roles:** Database / Infrastructure Owner (snapshots, PITR, `psql` migration/rollback execution) + Application On-Call Engineer (traffic pause, outbox inspection, `/api/health/ready` verification).
+- **Prerequisites:** GCP Cloud SQL Admin / Backup Operator role (for `gcloud sql backups`), S3/R2 bucket versioning/lifecycle access, and `psql` / migration CLI connectivity via Cloud SQL Auth Proxy or authorized bastion.
+- **Responsible Roles:** Database / Infrastructure Owner (snapshots, PITR, migration/rollback execution) + Application On-Call Engineer (traffic pause, outbox inspection, `/api/health/ready` verification).
 
 ---
 
@@ -26,26 +26,25 @@
 
 1. **Take & Verify On-Demand Snapshot:**
    - Run `gcloud sql backups create --instance=<INSTANCE> --description="pre-migration-<YYYYMMDD>"` and wait for status `SUCCESSFUL`.
-2. **Verify Clean Target State (Read-Only Preflight):**
-   - Run `psql ... -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity_preflight.sql`.
-   - Confirm zero duplicate supplier names/GSTINs and zero cross-organization child-row mismatches before applying `0001`.
-3. **Apply Migrations Inside Transactions (`BEGIN;...COMMIT;`):**
-   - Apply `0001_tenant_integrity.sql`, `0002_usage_quotas_and_tokens.sql`, and `0003_storage_deletion_outbox.sql` sequentially via `psql -v ON_ERROR_STOP=1`.
+2. **Verify Clean Target State & Inspect Ledger:**
+   - Run `npm run db:migrate:schema -- --status` (and `--baseline=0000` only if upgrading an existing DB created before `schema_migrations` tracking).
+   - Confirm `psql ... -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity_preflight.sql` returns zero duplicate supplier names/GSTINs and zero cross-organization child-row mismatches (`--apply` also enforces this preflight inside a transaction).
+3. **Apply Migrations Atomically (`0000`–`0004`):**
+   - Execute `npm run db:migrate:schema -- --apply` (applies `0001`–`0004` sequentially inside transactions under advisory lock `842910384722` and records SHA-256 checksums in `public.schema_migrations`).
 4. **Post-Migration Verification:**
    - Confirm `GET /api/health/ready` returns `200` (`database.ok: true`).
-   - Run read-only row count / table existence checks (`SELECT to_regclass('public.storage_deletion_outbox');`).
+   - Run `npm run db:migrate:schema -- --status` to verify clean applied parity across `0000`–`0004`.
 
 ---
 
-## 4. Schema Rollback Procedure (`0003` → `0002` → `0001`)
+## 4. Schema Rollback Procedure (`0004` → `0003` → `0002` → `0001`)
 
-> **Warning:** Rolling back `0002` drops `organization_monthly_usage`, `ai_extraction_reservations`, `ai_token_usage_logs`, and `plan_tier` override columns; rolling back `0003` drops `storage_deletion_outbox` pending retry records. **Export or backup first** if customer telemetry/outbox state must be preserved.
+> **Warning:** Rolling back `0004` drops `suppliers.is_active` / `suppliers.archived_at` and `audit_logs_org_created_id_idx`; rolling back `0003` drops `storage_deletion_outbox` pending retry records; rolling back `0002` drops `organization_monthly_usage`, `ai_extraction_reservations`, `ai_token_usage_logs`, and `plan_tier` override columns. **Export or backup first** if customer state must be preserved.
 
 1. **Drain / Halt Writes:** Route Cloud Run traffic to a maintenance page or scale down workers so new writes stop during DDL rollback.
-2. **Execute Rollbacks in Reverse Order (`-v ON_ERROR_STOP=1`):**
-   - If rolling back `0003`: `psql ... -v ON_ERROR_STOP=1 -f drizzle/0003_storage_deletion_outbox_rollback.sql`
-   - If rolling back `0002`: `psql ... -v ON_ERROR_STOP=1 -f drizzle/0002_usage_quotas_and_tokens_rollback.sql`
-   - If rolling back `0001`: `psql ... -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity_rollback.sql`
+2. **Execute Consolidated Rollback (`db:migrate:schema` or `psql -v ON_ERROR_STOP=1`):**
+   - Preferred consolidated CLI: `npm run db:migrate:schema -- --rollback-to=<0003|0002|0001|0000> --confirm-destructive-rollback`
+   - Or manual `psql` reverse order (`drizzle/0004_supplier_archival_and_audit_index_rollback.sql` → `0003_storage_deletion_outbox_rollback.sql` → `0002_usage_quotas_and_tokens_rollback.sql` → `0001_tenant_integrity_rollback.sql`).
 3. **Roll Back Application Revision:** Route `100%` Cloud Run traffic to the matching prior container revision.
 4. **Verify Outcome:** Confirm `/api/health/ready` returns `200` and core login + RFQ reads succeed.
 

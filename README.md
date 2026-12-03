@@ -75,7 +75,7 @@ Discrete manufacturing purchasing teams (`25–250` employees) rarely struggle t
 | PostgreSQL   |     | Private Storage    |    | External Services (Optional)|
 | (21 Tables,  |     | (server/           |    | - @google/genai             |
 | Drizzle ORM, |     |  objectStorage.ts) |    |   (gemini-4-hydrogen)       |
-| 0000-0003    |     | - S3/R2 SigV4 OR   |    | - Firebase Auth             |
+| 0000-0004    |     | - S3/R2 SigV4 OR   |    | - Firebase Auth             |
 | migrations)  |     | - Local Private FS |    | - Resend Email              |
 +--------------+     +--------------------+    +-----------------------------+
 ```
@@ -88,9 +88,9 @@ For deeper module and database breakdowns, see [docs/ARCHITECTURE.md](docs/ARCHI
 
 - **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons, Firebase Client SDK (`GoogleAuthProvider`), `jspdf`, `jspdf-autotable`, `write-excel-file` (`4.1.1`)
 - **Backend:** Express 4 (`server.ts`), Drizzle ORM (`0.45.4`) + PostgreSQL (`pg`), `firebase-admin`, Multer 2, `read-excel-file`, `@google/genai` (`gemini-4-hydrogen`), `tsx`
-- **Database:** PostgreSQL (`15+` / `16` verified in CI) with **21 relational tables** defined in `src/db/schema.ts`, SQL migrations `drizzle/0000`–`0003` (plus rollbacks), transactional `FOR UPDATE` locks, and atomic PostgreSQL rate-limiting (`rate_limit_buckets`)
+- **Database:** PostgreSQL (`15+` / `16` verified in CI) with **21 relational tables** defined in `src/db/schema.ts`, consolidated SHA-256 migrations `drizzle/0000`–`0004` (`npm run db:migrate:schema`, plus rollbacks), transactional `FOR UPDATE` locks, and atomic PostgreSQL rate-limiting (`rate_limit_buckets`)
 - **Object Storage:** AWS SigV4 S3-compatible provider (`Cloudflare R2` / `AWS S3` / `MinIO`) or private local filesystem (`data/private-storage/`) with outbox deletion retry (`storage_deletion_outbox`)
-- **Verification:** Node built-in test runner (`node:test` + `node:assert/strict` via `tsx --test`), GitHub Actions PostgreSQL 16 CI (`.github/workflows/ci.yml`), and Playwright Chromium browser E2E (`tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`, `tests/browserPublicWebsiteE2E.mjs`)
+- **Verification:** Node built-in test runner (`node:test` + `node:assert/strict` via `scripts/run-tests.mjs`), GitHub Actions PostgreSQL 16 CI (`.github/workflows/ci.yml` `verify`, `prod-csp-pg-e2e`, and `browser-e2e`), and Playwright Chromium browser E2E (`tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`, `tests/browserPublicWebsiteE2E.mjs`, `tests/browserProdCspPG16E2E.mjs`)
 
 ---
 
@@ -130,15 +130,12 @@ Copy `.env.example` to `.env` (never commit `.env` or secrets):
 See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and [docs/PRODUCTION_CONFIGURATION_RUNBOOK.md](docs/PRODUCTION_CONFIGURATION_RUNBOOK.md) for every variable and fail-closed production guard.
 
 ### 3. Apply SQL Migrations (PostgreSQL 15+ / 16)
-Apply all four ordered migrations (`0000`–`0003`) against your PostgreSQL database:
+Apply all five ordered migrations (`0000`–`0004`) cleanly using the consolidated advisory-locked migration CLI (`npm run db:migrate:schema`):
 ```bash
-psql -h "$SQL_HOST" -U "$SQL_USER" -d "$SQL_DB_NAME" -v ON_ERROR_STOP=1 -f drizzle/0000_illegal_major_mapleleaf.sql
-psql -h "$SQL_HOST" -U "$SQL_USER" -d "$SQL_DB_NAME" -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity_preflight.sql
-psql -h "$SQL_HOST" -U "$SQL_USER" -d "$SQL_DB_NAME" -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity.sql
-psql -h "$SQL_HOST" -U "$SQL_USER" -d "$SQL_DB_NAME" -v ON_ERROR_STOP=1 -f drizzle/0002_usage_quotas_and_tokens.sql
-psql -h "$SQL_HOST" -U "$SQL_USER" -d "$SQL_DB_NAME" -v ON_ERROR_STOP=1 -f drizzle/0003_storage_deletion_outbox.sql
+npm run db:migrate:schema -- --status
+npm run db:migrate:schema -- --apply
 ```
-*(Optional legacy JSON migration & initial organization owner bootstrap: `npm run db:migrate -- --dry-run` and `npm run org:bootstrap-owner -- --inspect --org-id=<org-id>`.)*
+*(Runs `0001` preflight duplicate/cross-org safety checks inside transactions, applies `0000`–`0004` atomically, and records SHA-256 checksums in `public.schema_migrations`. Use `--baseline=0000` when upgrading an existing pre-ledger `0000` database. Optional legacy JSON migration & initial organization owner bootstrap: `npm run db:migrate -- --dry-run` and `npm run org:bootstrap-owner -- --inspect --org-id=<org-id>`.)*
 
 ### 4. Run Server & Maintenance
 ```bash
@@ -159,7 +156,7 @@ npm run build            # Production Vite bundle build
 
 - **PostgreSQL Integration & Concurrency Tests:** Live DB tests in `tests/` automatically run when disposable `TEST_DATABASE_URL` or `TEST_SQL_*` environment variables are provided, and gracefully skip when no test database is configured. Never point `TEST_*` variables at production or customer databases.
 - **Live Gemini Tests:** Opt-in only via `RUN_LIVE_GEMINI_TESTS=true`.
-- **GitHub Actions CI (`.github/workflows/ci.yml`):** Provisions an ephemeral `postgres:16-alpine` container, tests forward + rollback + re-apply of migrations `0000`–`0003`, asserts all **21 tables**, runs `npm run lint`, `npm test`, `npm run build`, and runs headless Chromium Playwright E2E (`tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`). See [docs/TESTING.md](docs/TESTING.md).
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** Provisions ephemeral `postgres:16-alpine` containers, runs consolidated `npm run db:migrate:schema` forward + rollback + re-apply of `0000`–`0004`, asserts all **21 tables**, runs `npm run lint`, `npm test`, `npm run build`, executes real PG16 production-mode enforced CSP smoke tests (`tests/browserProdCspPG16E2E.mjs`), and runs headless Chromium Playwright E2E (`tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`, `tests/browserPublicWebsiteE2E.mjs`). See [docs/TESTING.md](docs/TESTING.md).
 
 ---
 
@@ -178,9 +175,9 @@ npm run build            # Production Vite bundle build
 - **Pre-PO Decision Scope Only:** QUOTEFLOW stops at the approved Comparative Statement and Excel/PDF exports. It does **not** issue Purchase Orders directly or sync via API with TallyPrime, Zoho Books, SAP, Odoo, or QuickBooks today.
 - **No Self-Serve Supplier Portal:** Buyers upload or paste quotations received from vendors; suppliers do not log into QUOTEFLOW.
 - **Static Reference FX Defaults:** Non-RFQ currency conversion defaults to editable reference rates (`exchangeRateToRfq`) rather than a live FX API feed.
-- **Quota Enforcement Without Frontend Meter UI:** Monthly AI extraction and storage caps (`0002_usage_quotas_and_tokens.sql`) are enforced server-side (`429`), while frontend usage meter UI (`GET /api/organization/usage`) is not yet exposed.
+- **In-App Usage Meters & Unvalidated Tier Hypotheses:** Monthly AI extraction and storage caps (`0002_usage_quotas_and_tokens.sql`) are enforced server-side (`429`) and surfaced in-app (`GET /api/organization/usage` via `UsageQuotaPanel`, `DashboardView`, and `RfqWorkspace`), while online checkout/seat-cap billing and live Gemini token calibration (`costVerified: false`) remain pending staging/pilot execution.
 - **No Active Self-Serve Billing & Unvalidated Pricing:** Online payment/checkout is inactive. All pricing figures on `/pricing` (`₹2,999`, `₹7,999`, `₹18,999` and USD estimates) are unvalidated early-access hypotheses pending live pilot cost calibration (`tokenCostVerified: false`).
-- **Managed Cloud SQL Cutover Pending Verification:** While CI verifies `0000`–`0003` on ephemeral PostgreSQL 16, managed Cloud SQL rollout requires running `0001`–`0003` maintenance checks (`docs/STAGING_READINESS_CHECKLIST.md`).
+- **Managed Cloud SQL Cutover Pending Verification:** While CI Run `#35` verifies `0000`–`0004` on ephemeral PostgreSQL 16, managed Cloud SQL rollout requires running `npm run db:migrate:schema` (`docs/STAGING_READINESS_CHECKLIST.md`).
 
 ---
 
