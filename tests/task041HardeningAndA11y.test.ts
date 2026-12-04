@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import test from 'node:test';
+import { createApp } from '../server.ts';
+
+async function startEphemeralServer(app: Awaited<ReturnType<typeof createApp>>) {
+  const srv = http.createServer(app);
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const addr = srv.address();
+  assert.ok(addr && typeof addr === 'object');
+  return {
+    baseUrl: `http://127.0.0.1:${addr.port}`,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        srv.closeAllConnections?.();
+        srv.close((err) => (err ? reject(err) : resolve()));
+      }),
+  };
+}
+
+test('createApp honors programmatic options.appUrl in CORS allowlist', async () => {
+  const app = await createApp({
+    enableVite: false,
+    demoMode: false,
+    appUrl: 'https://portal.norus-pilot.example',
+    rateLimitHmacSecret: 'test-only-hmac-secret-0123456789abcdef',
+    store: {
+      resolveSession: async () => null,
+      cleanupExpiredSessions: async () => 0,
+    } as never,
+  });
+
+  const srv = await startEphemeralServer(app);
+  try {
+    const allowedRes = await fetch(`${srv.baseUrl}/api/health`, {
+      headers: { Origin: 'https://portal.norus-pilot.example' },
+    });
+    assert.equal(allowedRes.status, 200);
+    assert.equal(
+      allowedRes.headers.get('access-control-allow-origin'),
+      'https://portal.norus-pilot.example'
+    );
+
+    const blockedRes = await fetch(`${srv.baseUrl}/api/health`, {
+      headers: { Origin: 'https://evil-cross-origin.example' },
+    });
+    assert.equal(blockedRes.status, 403);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('server error logs redact secrets in register verification and forgot-password failure paths', async () => {
+  const secretPgDsn = 'postgres://norus_user:SuperSecretPgPass123@10.0.0.5:5432/quoteflow';
+  const secretBearer = 'Bearer re_test_secret_token_9876543210';
+
+  const capturedLogs: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => {
+    capturedLogs.push(args.map((a) => String(a)).join(' '));
+  };
+
+  const app = await createApp({
+    enableVite: false,
+    demoMode: false,
+    appUrl: 'http://127.0.0.1:3000',
+    rateLimitHmacSecret: 'test-only-hmac-secret-0123456789abcdef',
+    emailProvider: {
+      mode: 'resend',
+      send: async () => {
+        throw new Error(`SMTP failure ${secretPgDsn} ${secretBearer}`);
+      },
+      getStatus: () => ({
+        mode: 'resend',
+        configured: true,
+        senderValid: true,
+      }),
+    },
+    store: {
+      resolveSession: async () => null,
+      registerWithPassword: async () => ({
+        user: {
+          id: 'usr-redact-1',
+          email: 'buyer@example.test',
+          fullName: 'Buyer',
+          title: 'Manager',
+          emailVerified: false,
+          hasPassword: true,
+          hasGoogleLinked: false,
+        },
+        activeOrganization: {
+          id: 'org-redact-1',
+          slug: 'redact-org',
+          name: 'Redact Org',
+          countryCode: 'IN',
+          defaultCurrency: 'INR',
+          taxRegime: 'INDIA_GST',
+          defaultTaxCreditable: true,
+          role: 'owner',
+        },
+        organizations: [],
+        rawSessionToken: 'raw-sess-tok',
+        csrfToken: 'csrf-tok',
+        rawVerificationToken: 'raw-verify-tok',
+      }),
+      createPasswordResetToken: async () => ({
+        email: 'buyer@example.test',
+        fullName: 'Buyer',
+        rawToken: 'raw-reset-tok',
+      }),
+    } as never,
+  });
+
+  const srv = await startEphemeralServer(app);
+  try {
+    const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'buyer@example.test',
+        password: 'ValidPassword123!',
+        fullName: 'Buyer',
+        organizationName: 'Redact Org',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+
+    const forgotRes = await fetch(`${srv.baseUrl}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'buyer@example.test' }),
+    });
+    assert.equal(forgotRes.status, 200);
+
+    const combinedLogs = capturedLogs.join('\n');
+    assert.ok(combinedLogs.includes('register_verification_email_failed'));
+    assert.ok(combinedLogs.includes('forgot_password_email_failed'));
+    assert.equal(combinedLogs.includes('SuperSecretPgPass123'), false);
+    assert.equal(combinedLogs.includes('re_test_secret_token_9876543210'), false);
+    assert.ok(combinedLogs.includes('[REDACTED]'));
+  } finally {
+    console.warn = origWarn;
+    await srv.close();
+  }
+});
+
+test('runtime packaging and graceful server lifecycle contracts hold', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+    scripts: Record<string, string>;
+    dependencies: Record<string, string>;
+    devDependencies: Record<string, string>;
+  };
+
+  assert.ok(pkg.scripts.start?.includes('tsx'), 'start script expects tsx');
+  assert.ok(
+    pkg.dependencies.tsx,
+    'tsx must live in dependencies so npm ci --omit=dev && npm start succeeds'
+  );
+  assert.equal(pkg.devDependencies.tsx, undefined);
+
+  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.ok(serverSource.includes('keepAliveTimeout = 65_000'));
+  assert.ok(serverSource.includes('headersTimeout = 66_000'));
+  assert.ok(serverSource.includes("process.once('SIGTERM'"));
+  assert.ok(serverSource.includes('httpServer.closeIdleConnections?.()'));
+});
+
+test('frontend ErrorBoundary and keyboard/ARIA accessibility contracts hold', () => {
+  const mainTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf8');
+  assert.ok(mainTsx.includes('<ErrorBoundary>'));
+
+  const modalTsx = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/RfqCreateModal.tsx'),
+    'utf8'
+  );
+  assert.ok(modalTsx.includes('role="dialog"'));
+  assert.ok(modalTsx.includes('aria-modal="true"'));
+  assert.ok(modalTsx.includes("event.key === 'Escape'"));
+  assert.ok(modalTsx.includes('role="alert"'));
+
+  const dashboardTsx = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/DashboardView.tsx'),
+    'utf8'
+  );
+  assert.ok(dashboardTsx.includes('tabIndex={0}'));
+  assert.ok(dashboardTsx.includes("e.key === 'Enter' || e.key === ' '"));
+
+  const authTsx = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/AuthView.tsx'),
+    'utf8'
+  );
+  assert.ok(authTsx.includes('htmlFor="auth-login-email"'));
+  assert.ok(authTsx.includes('role="alert"'));
+});

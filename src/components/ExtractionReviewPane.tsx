@@ -431,17 +431,21 @@ export function ExtractionReviewPane({
                 </a>
               )}
               <button
+                type="button"
                 onClick={() => setZoom((z) => Math.max(75, z - 15))}
                 className="p-1 text-[#475569] hover:bg-white rounded border border-transparent hover:border-[#E2E8F0]"
                 title="Zoom out"
+                aria-label="Zoom out"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
               <span className="font-mono text-[11px] text-[#475569] w-10 text-center">{zoom}%</span>
               <button
+                type="button"
                 onClick={() => setZoom((z) => Math.min(145, z + 15))}
                 className="p-1 text-[#475569] hover:bg-white rounded border border-transparent hover:border-[#E2E8F0]"
                 title="Zoom in"
+                aria-label="Zoom in"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>

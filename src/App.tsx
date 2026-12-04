@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthView } from './components/AuthView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { OrganizationView } from './components/OrganizationView.tsx';
 import { RfqCreateModal } from './components/RfqCreateModal.tsx';
 import { RfqEditPayload } from './components/RfqEditModal.tsx';
@@ -912,7 +913,8 @@ export default function App() {
           </div>
         )}
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6">
-          {verificationNotice && (
+          <ErrorBoundary>
+            {verificationNotice && (
             <div className="mb-4 px-4 py-2.5 bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] text-xs rounded-lg flex items-center justify-between gap-3">
               <span>{verificationNotice}</span>
               <button
@@ -925,7 +927,10 @@ export default function App() {
             </div>
           )}
           {actionError && (
-            <div className="mb-4 px-4 py-2.5 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-lg flex items-center justify-between gap-3">
+            <div
+              role="alert"
+              className="mb-4 px-4 py-2.5 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-lg flex items-center justify-between gap-3"
+            >
               <span>{actionError}</span>
               <button
                 type="button"
@@ -1061,6 +1066,7 @@ export default function App() {
               demoMode={demoMode}
             />
           )}
+          </ErrorBoundary>
         </div>
       </main>
 

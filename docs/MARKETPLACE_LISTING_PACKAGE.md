@@ -74,7 +74,7 @@ Small and medium manufacturers regularly collect 3–5 competing supplier quotat
 ### Explicit Current Limitations (Do Not Overstate)
 - **Pre-PO Only:** Does **not** issue automated POs, track GRN/inventory, or sync via API with Tally/SAP/Odoo today.
 - **No Self-Serve Supplier Bidding Portal:** Buyers upload quotes received from suppliers.
-- **No Live FX Feed / In-App Quota UI / Online Checkout Yet:** FX rates default to editable reference estimates; `GET /api/organization/usage` is enforced server-side (`429`) without frontend meters yet; subscription billing is not yet active.
+- **No Live FX Feed / Server-Enforced Seat Caps / Online Checkout Yet:** FX rates default to editable reference estimates; extraction, token, and storage usage meters (`UsageQuotaPanel.tsx`) and `429` enforcement are live, while per-plan seat caps and online subscription checkout are not yet active.
 - **No SOC 2 / ISO 27001 Certification:** Do not claim third-party security certifications.
 
 ---

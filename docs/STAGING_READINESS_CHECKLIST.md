@@ -7,7 +7,7 @@
 
 ## 1. Prerequisites
 
-- **Target branch:** Latest verified commit pushed to GitHub (`main`) with GitHub Actions `.github/workflows/ci.yml` passing all three jobs: `verify` (PostgreSQL 16 migrations + rollbacks + `npm run lint` + `npm test` + `npm run build`), `prod-csp-pg-e2e` (fresh PG16 + `NODE_ENV=production` + `CSP_MODE=enforce` Chromium smoke), and `browser-e2e`. *(Verified baseline: commit `9f5c133d3c412c31ecc177184a1160abb96dca32`, CI Run `#36`.)*
+- **Target branch:** Latest verified commit pushed to GitHub (`main`) with GitHub Actions `.github/workflows/ci.yml` passing all three jobs: `verify` (PostgreSQL 16 migrations + rollbacks + `npm run lint` + `npm test` + `npm run build`), `prod-csp-pg-e2e` (fresh PG16 + `NODE_ENV=production` + `CSP_MODE=enforce` Chromium smoke), and `browser-e2e`. *(Verified remote baseline: commit `688ad11362a5ed5ee12e66ec0182b044766a6b11`, CI Run `#38`; push local Task 041 updates first. Evidence tracker: `docs/TASK_046_STAGING_VERIFICATION.md`.)*
 - **GCP / Cloud Resources:** Provisioned staging Cloud Run service, Cloud SQL PostgreSQL **15+** instance (`postgres:16` recommended to match CI), Google Secret Manager access, private S3/Cloudflare R2 bucket, Resend account with verified DNS domain, and Firebase project `favorable-emblem-zxq1s` console access.
 - **Explicit Pre-Change Authorization:** Confirm maintenance/change approval from the technical owner before touching any staging database or IAM binding.
 

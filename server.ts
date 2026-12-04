@@ -549,10 +549,11 @@ function safeTimingEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function getAllowedOrigins(): Set<string> {
+function getAllowedOrigins(explicitAppUrl?: string): Set<string> {
   const origins = new Set<string>();
-  const appUrl = validateHttpAppUrl(process.env.APP_URL);
-  if (appUrl) {
+  for (const candidate of [explicitAppUrl, process.env.APP_URL]) {
+    const appUrl = validateHttpAppUrl(candidate);
+    if (!appUrl) continue;
     try {
       origins.add(new URL(appUrl).origin);
     } catch {
@@ -572,11 +573,15 @@ function getAllowedOrigins(): Set<string> {
   return origins;
 }
 
-function isOriginAllowed(origin: string, reqHost: string | undefined): boolean {
+function isOriginAllowed(
+  origin: string,
+  reqHost: string | undefined,
+  explicitAppUrl?: string
+): boolean {
   try {
     const parsed = new URL(origin);
     if (reqHost && parsed.host === reqHost) return true;
-    if (getAllowedOrigins().has(parsed.origin)) return true;
+    if (getAllowedOrigins(explicitAppUrl).has(parsed.origin)) return true;
     if (
       process.env.NODE_ENV !== 'production' &&
       (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
@@ -660,7 +665,7 @@ export async function createApp(options: AppOptions = {}) {
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
-      if (!isOriginAllowed(origin, req.headers.host)) {
+      if (!isOriginAllowed(origin, req.headers.host, validatedProdAppUrl ?? options.appUrl)) {
         return res.status(403).json({ error: 'Cross-origin request blocked by CORS policy.' });
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
@@ -1745,7 +1750,7 @@ export async function createApp(options: AppOptions = {}) {
           requestId: req.requestId,
           userId: result.user.id,
           organizationId: result.activeOrganization?.id ?? null,
-          error: emailErr instanceof Error ? emailErr.message : String(emailErr),
+          error: redactSensitiveText(emailErr instanceof Error ? emailErr.message : String(emailErr)),
         });
       }
 
@@ -1888,7 +1893,7 @@ export async function createApp(options: AppOptions = {}) {
           } catch (emailErr) {
             logEvent('warn', 'forgot_password_email_failed', {
               requestId: req.requestId,
-              error: emailErr instanceof Error ? emailErr.message : String(emailErr),
+              error: redactSensitiveText(emailErr instanceof Error ? emailErr.message : String(emailErr)),
             });
           }
         }
@@ -2813,7 +2818,7 @@ export async function createApp(options: AppOptions = {}) {
             logEvent('warn', 'storage_rollback_delete_failed', {
               requestId: req.requestId,
               storageKey: uploadedKeyForRollback,
-              error: delErr instanceof Error ? delErr.message : String(delErr),
+              error: redactSensitiveText(delErr instanceof Error ? delErr.message : String(delErr)),
             });
           });
         }
@@ -2839,7 +2844,7 @@ export async function createApp(options: AppOptions = {}) {
               logEvent('warn', 'quota_reservation_release_failed', {
                 requestId: req.requestId,
                 reservationId: reservationIdForRollback,
-                error: relErr instanceof Error ? relErr.message : String(relErr),
+                error: redactSensitiveText(relErr instanceof Error ? relErr.message : String(relErr)),
               });
             });
         }
@@ -2955,7 +2960,9 @@ export async function createApp(options: AppOptions = {}) {
                 requestId: req.requestId,
                 outboxId,
                 organizationId: org.id,
-                error: outboxErr instanceof Error ? outboxErr.message : String(outboxErr),
+                error: redactSensitiveText(
+                  outboxErr instanceof Error ? outboxErr.message : String(outboxErr)
+                ),
               });
             });
           } else {
@@ -2965,7 +2972,9 @@ export async function createApp(options: AppOptions = {}) {
                 logEvent('warn', 'storage_post_delete_failed', {
                   requestId: req.requestId,
                   organizationId: org.id,
-                  error: delErr instanceof Error ? delErr.message : String(delErr),
+                  error: redactSensitiveText(
+                    delErr instanceof Error ? delErr.message : String(delErr)
+                  ),
                 });
               });
           }
@@ -3243,6 +3252,10 @@ if (isDirectExecution) {
           });
         });
 
+        // Exceed GCP Cloud Run / GFE 60s idle connection timeout to prevent 502 keep-alive races
+        httpServer.keepAliveTimeout = 65_000;
+        httpServer.headersTimeout = 66_000;
+
         httpServer.on('error', (err) => {
           logEvent('error', 'server_listen_failed', {
             port: PORT,
@@ -3251,10 +3264,11 @@ if (isDirectExecution) {
           process.exit(1);
         });
 
+        let maintenanceTimer: ReturnType<typeof setInterval> | null = null;
         const rawInterval = normalizeOptionalEnvValue(process.env.MAINTENANCE_INTERVAL_MINUTES);
         const intervalMinutes = Number(rawInterval || '360');
         if (Number.isFinite(intervalMinutes) && intervalMinutes > 0 && isSqlEnvConfigured()) {
-          const timer = setInterval(() => {
+          maintenanceTimer = setInterval(() => {
             runScheduledMaintenance({ db: defaultDb, storageProvider, lockPool: defaultPool }).catch(
               (err) => {
                 logEvent('error', 'scheduled_maintenance_failed', {
@@ -3263,8 +3277,46 @@ if (isDirectExecution) {
               }
             );
           }, intervalMinutes * 60 * 1000);
-          timer.unref();
+          maintenanceTimer.unref();
         }
+
+        let shuttingDown = false;
+        const handleShutdownSignal = (signal: NodeJS.Signals) => {
+          if (shuttingDown) return;
+          shuttingDown = true;
+          logEvent('info', 'server_shutdown_initiated', { signal });
+          if (maintenanceTimer) {
+            clearInterval(maintenanceTimer);
+            maintenanceTimer = null;
+          }
+          const forceExitTimer = setTimeout(() => {
+            logEvent('warn', 'server_shutdown_forced', { signal });
+            process.exit(1);
+          }, 10_000);
+          forceExitTimer.unref();
+
+          httpServer.closeIdleConnections?.();
+          httpServer.close((closeErr) => {
+            if (closeErr) {
+              logEvent('error', 'server_close_failed', {
+                signal,
+                error: redactSensitiveText(
+                  closeErr instanceof Error ? closeErr.message : String(closeErr)
+                ),
+              });
+            }
+            defaultPool
+              .end()
+              .catch(() => undefined)
+              .finally(() => {
+                clearTimeout(forceExitTimer);
+                process.exit(closeErr ? 1 : 0);
+              });
+          });
+        };
+
+        process.once('SIGTERM', () => handleShutdownSignal('SIGTERM'));
+        process.once('SIGINT', () => handleShutdownSignal('SIGINT'));
       })
       .catch((err) => {
         logEvent('error', 'server_startup_failed', {

@@ -364,8 +364,15 @@ export function DashboardView({
                   return (
                     <tr
                       key={rfq.id}
+                      tabIndex={0}
                       onClick={() => onOpenRfq(rfq.id, rQuotes.length > 0 ? 'compare' : 'upload')}
-                      className="hover:bg-[#F8FAFC] cursor-pointer transition-colors"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenRfq(rfq.id, rQuotes.length > 0 ? 'compare' : 'upload');
+                        }
+                      }}
+                      className="hover:bg-[#F8FAFC] focus:outline-none focus-visible:bg-[#F8FAFC] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F4C81] cursor-pointer transition-colors"
                     >
                       <td className="py-3 px-4 font-mono text-xs font-semibold text-[#0F4C81] whitespace-nowrap">
                         {rfq.rfqNumber}

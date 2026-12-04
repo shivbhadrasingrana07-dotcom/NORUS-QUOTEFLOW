@@ -357,7 +357,10 @@ export function AuthView({
         )}
 
         {error && (
-          <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-lg">
+          <div
+            role="alert"
+            className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-lg"
+          >
             {error}
           </div>
         )}
@@ -423,8 +426,11 @@ export function AuthView({
         {!pendingSession && mode === 'login' && (
           <form onSubmit={handlePasswordLogin} className="space-y-3.5 text-xs">
             <div>
-              <label className="block font-medium text-[#475569] mb-1">Work Email</label>
+              <label htmlFor="auth-login-email" className="block font-medium text-[#475569] mb-1">
+                Work Email
+              </label>
               <input
+                id="auth-login-email"
                 type="email"
                 required
                 autoComplete="email"
@@ -436,7 +442,9 @@ export function AuthView({
             </div>
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="font-medium text-[#475569]">Password</label>
+                <label htmlFor="auth-login-password" className="font-medium text-[#475569]">
+                  Password
+                </label>
                 <button
                   type="button"
                   onClick={() => {
@@ -449,6 +457,7 @@ export function AuthView({
                 </button>
               </div>
               <input
+                id="auth-login-password"
                 type="password"
                 required
                 autoComplete="current-password"
@@ -472,8 +481,11 @@ export function AuthView({
           <form onSubmit={handleRegister} className="space-y-3 text-xs">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium text-[#475569] mb-1">Full Name *</label>
+                <label htmlFor="auth-register-fullname" className="block font-medium text-[#475569] mb-1">
+                  Full Name *
+                </label>
                 <input
+                  id="auth-register-fullname"
                   type="text"
                   required
                   value={fullName}
@@ -483,8 +495,11 @@ export function AuthView({
                 />
               </div>
               <div>
-                <label className="block font-medium text-[#475569] mb-1">Job Title</label>
+                <label htmlFor="auth-register-title" className="block font-medium text-[#475569] mb-1">
+                  Job Title
+                </label>
                 <input
+                  id="auth-register-title"
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
@@ -495,10 +510,11 @@ export function AuthView({
             </div>
             {!inviteToken && (
               <div>
-                <label className="block font-medium text-[#475569] mb-1">
+                <label htmlFor="auth-register-org" className="block font-medium text-[#475569] mb-1">
                   Organization / Company Name
                 </label>
                 <input
+                  id="auth-register-org"
                   type="text"
                   value={organizationName}
                   onChange={(e) => setOrganizationName(e.target.value)}
@@ -508,8 +524,11 @@ export function AuthView({
               </div>
             )}
             <div>
-              <label className="block font-medium text-[#475569] mb-1">Work Email *</label>
+              <label htmlFor="auth-register-email" className="block font-medium text-[#475569] mb-1">
+                Work Email *
+              </label>
               <input
+                id="auth-register-email"
                 type="email"
                 required
                 autoComplete="email"
@@ -520,10 +539,11 @@ export function AuthView({
               />
             </div>
             <div>
-              <label className="block font-medium text-[#475569] mb-1">
+              <label htmlFor="auth-register-password" className="block font-medium text-[#475569] mb-1">
                 Password * (8+ chars, letter + number)
               </label>
               <input
+                id="auth-register-password"
                 type="password"
                 required
                 autoComplete="new-password"
@@ -556,6 +576,7 @@ export function AuthView({
               Enter your registered email address and we will issue a one-hour reset link.
             </p>
             <input
+              aria-label="Registered work email"
               type="email"
               required
               value={email}
@@ -587,8 +608,11 @@ export function AuthView({
               <span>Set New Password</span>
             </div>
             <div>
-              <label className="block font-medium text-[#475569] mb-1">Reset Token</label>
+              <label htmlFor="auth-reset-token" className="block font-medium text-[#475569] mb-1">
+                Reset Token
+              </label>
               <input
+                id="auth-reset-token"
                 type="text"
                 required
                 value={resetToken}
@@ -597,10 +621,11 @@ export function AuthView({
               />
             </div>
             <div>
-              <label className="block font-medium text-[#475569] mb-1">
+              <label htmlFor="auth-reset-password" className="block font-medium text-[#475569] mb-1">
                 New Password (8+ chars, letter + number)
               </label>
               <input
+                id="auth-reset-password"
                 type="password"
                 required
                 value={password}

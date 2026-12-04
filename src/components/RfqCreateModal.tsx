@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ClipboardPaste, Plus, Trash2, X } from 'lucide-react';
 import { Supplier } from '../types.ts';
 
@@ -48,6 +48,16 @@ export function RfqCreateModal({
   const [items, setItems] = useState([
     { skuCode: '', description: '', quantity: 100, uom: 'pcs', targetUnitPrice: '' },
   ]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose, submitting]);
 
   const toggleSupplier = (id: string) => {
     setInvitedSupplierIds((prev) =>
@@ -125,15 +135,23 @@ export function RfqCreateModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto">
-      <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-4xl max-h-[90vh] flex flex-col">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rfq-create-modal-title"
+        className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-4xl max-h-[90vh] flex flex-col"
+      >
         <div className="px-6 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
           <div>
-            <h2 className="font-display text-lg font-bold text-[#0F172A]">Create New RFQ</h2>
+            <h2 id="rfq-create-modal-title" className="font-display text-lg font-bold text-[#0F172A]">
+              Create New RFQ
+            </h2>
             <p className="text-xs text-[#475569]">
               Define required BOM items or paste directly from Excel / Google Sheets
             </p>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close modal"
             className="p-1.5 text-[#475569] hover:bg-[#F8FAFC] rounded-md"
@@ -144,17 +162,21 @@ export function RfqCreateModal({
 
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
           {error && (
-            <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-md">
+            <div
+              role="alert"
+              className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-md"
+            >
               {error}
             </div>
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-[#475569] mb-1">
+              <label htmlFor="rfq-create-title" className="block text-xs font-medium text-[#475569] mb-1">
                 RFQ Title / Project Name
               </label>
               <input
+                id="rfq-create-title"
                 type="text"
                 required
                 value={title}
@@ -165,10 +187,11 @@ export function RfqCreateModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#475569] mb-1">
+              <label htmlFor="rfq-create-currency" className="block text-xs font-medium text-[#475569] mb-1">
                 Base Comparison Currency
               </label>
               <select
+                id="rfq-create-currency"
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as 'INR' | 'USD' | 'GBP' | 'EUR')}
                 className="w-full px-3 py-2 text-sm border border-[#E2E8F0] rounded-md bg-white focus:outline-none focus:border-[#0F4C81]"
@@ -181,10 +204,11 @@ export function RfqCreateModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#475569] mb-1">
+              <label htmlFor="rfq-create-deadline" className="block text-xs font-medium text-[#475569] mb-1">
                 Quote Deadline
               </label>
               <input
+                id="rfq-create-deadline"
                 type="date"
                 value={deadlineDate}
                 onChange={(e) => setDeadlineDate(e.target.value)}
@@ -193,10 +217,11 @@ export function RfqCreateModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#475569] mb-1">
+              <label htmlFor="rfq-create-incoterms" className="block text-xs font-medium text-[#475569] mb-1">
                 Incoterms / Delivery Basis
               </label>
               <input
+                id="rfq-create-incoterms"
                 type="text"
                 value={incoterms}
                 onChange={(e) => setIncoterms(e.target.value)}
@@ -205,10 +230,11 @@ export function RfqCreateModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#475569] mb-1">
+              <label htmlFor="rfq-create-location" className="block text-xs font-medium text-[#475569] mb-1">
                 Delivery Location
               </label>
               <input
+                id="rfq-create-location"
                 type="text"
                 value={deliveryLocation}
                 onChange={(e) => setDeliveryLocation(e.target.value)}
@@ -331,6 +357,7 @@ export function RfqCreateModal({
                       <td className="py-1.5 px-2">
                         <input
                           type="text"
+                          aria-label={`Line ${idx + 1} SKU`}
                           value={row.skuCode}
                           onChange={(e) =>
                             setItems((prev) =>
@@ -344,6 +371,7 @@ export function RfqCreateModal({
                       <td className="py-1.5 px-2">
                         <input
                           type="text"
+                          aria-label={`Line ${idx + 1} description`}
                           required
                           value={row.description}
                           onChange={(e) =>
@@ -360,6 +388,7 @@ export function RfqCreateModal({
                       <td className="py-1.5 px-2">
                         <input
                           type="number"
+                          aria-label={`Line ${idx + 1} quantity`}
                           min="0.01"
                           step="any"
                           value={row.quantity}
@@ -376,6 +405,7 @@ export function RfqCreateModal({
                       <td className="py-1.5 px-2">
                         <input
                           type="text"
+                          aria-label={`Line ${idx + 1} UOM`}
                           value={row.uom}
                           onChange={(e) =>
                             setItems((prev) =>
@@ -388,6 +418,7 @@ export function RfqCreateModal({
                       <td className="py-1.5 px-2">
                         <input
                           type="number"
+                          aria-label={`Line ${idx + 1} target unit price`}
                           step="any"
                           value={row.targetUnitPrice}
                           onChange={(e) =>
@@ -405,6 +436,7 @@ export function RfqCreateModal({
                         {items.length > 1 && (
                           <button
                             type="button"
+                            aria-label={`Remove line item ${idx + 1}`}
                             onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
                             className="text-[#475569] hover:text-[#DC2626]"
                           >

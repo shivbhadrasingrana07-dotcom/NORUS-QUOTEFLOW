@@ -48,7 +48,7 @@
 
 ## Key NPM Scripts (`package.json`)
 
-> `esbuild` devDependency is aligned with Vite 8 (`^0.28.2`), so clean lockfile installs via `npm ci` succeed without `--legacy-peer-deps`.
+> `esbuild` devDependency is aligned with Vite 8 (`^0.28.2`) so clean lockfile installs via `npm ci` succeed without `--legacy-peer-deps`, and `tsx` is included in runtime `dependencies` so `npm ci --omit=dev && npm start` runs in production containers. `server.ts` configures `keepAliveTimeout = 65_000`, `headersTimeout = 66_000`, and `SIGTERM`/`SIGINT` pool/socket draining for Cloud Run.
 
 | Script | Command | Purpose |
 | :--- | :--- | :--- |

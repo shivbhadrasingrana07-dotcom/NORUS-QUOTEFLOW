@@ -136,8 +136,15 @@ export function RfqsListView({
                   return (
                     <tr
                       key={rfq.id}
+                      tabIndex={0}
                       onClick={() => onOpenRfq(rfq.id)}
-                      className="hover:bg-[#F8FAFC] cursor-pointer"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenRfq(rfq.id);
+                        }
+                      }}
+                      className="hover:bg-[#F8FAFC] focus:outline-none focus-visible:bg-[#F8FAFC] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F4C81] cursor-pointer"
                     >
                       <td className="py-3 px-4 font-mono text-xs font-semibold text-[#0F4C81]">
                         {rfq.rfqNumber}
@@ -399,7 +406,10 @@ export function SuppliersView({
         >
           <div className="text-sm font-semibold text-[#0F172A]">New Supplier Profile</div>
           {error && (
-            <div className="p-2.5 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded">
+            <div
+              role="alert"
+              className="p-2.5 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded"
+            >
               {error}
             </div>
           )}
@@ -1355,8 +1365,15 @@ export function ReportsView({
                   return (
                     <tr
                       key={a.id}
+                      tabIndex={0}
                       onClick={() => onOpenRfq(a.rfqId)}
-                      className="hover:bg-[#F8FAFC] cursor-pointer"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenRfq(a.rfqId);
+                        }
+                      }}
+                      className="hover:bg-[#F8FAFC] focus:outline-none focus-visible:bg-[#F8FAFC] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#0F4C81] cursor-pointer"
                     >
                       <td className="py-3 px-4 font-mono font-semibold text-[#0F4C81]">
                         {rfq?.rfqNumber || a.rfqId}
@@ -1442,13 +1459,19 @@ export function ReportsView({
         </div>
 
         {exportError && (
-          <div className="px-5 py-2.5 bg-[#FEF2F2] border-b border-[#FECACA] text-[#DC2626] text-xs">
+          <div
+            role="alert"
+            className="px-5 py-2.5 bg-[#FEF2F2] border-b border-[#FECACA] text-[#DC2626] text-xs"
+          >
             {exportError}
           </div>
         )}
 
         {auditError ? (
-          <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#DC2626] bg-[#FEF2F2]">
+          <div
+            role="alert"
+            className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#DC2626] bg-[#FEF2F2]"
+          >
             <span>{auditError}</span>
             <button
               type="button"
@@ -1663,7 +1686,10 @@ export function SettingsView({
         </div>
 
         {error && (
-          <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-md">
+          <div
+            role="alert"
+            className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-md"
+          >
             {error}
           </div>
         )}

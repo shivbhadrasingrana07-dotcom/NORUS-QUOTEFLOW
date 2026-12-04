@@ -43,20 +43,19 @@ One test in `tests/extractionValidation.test.ts` (`Live Gemini API extraction sm
 RUN_LIVE_GEMINI_TESTS=true GEMINI_API_KEY="your-key" npm test
 ```
 
-## Latest Verification Scope (Task 040 — Staging Integration Verification & Release Evidence System)
+## Latest Verification Scope (Tasks 041–050 Completion & Hardening Closure)
 - **VERIFIED ON REMOTE CI (`main` baseline):**
-  - **Run `#36` (`9f5c133d3c412c31ecc177184a1160abb96dca32`, `47173062518`, succeeding `1977956c` / Run `#35`):** `verify`, `prod-csp-pg-e2e`, and `browser-e2e` all completed with **`success`**.
-  - **Run `#37` (`d8d88ec4ff8c07e67288b81df603860516f30fae`, `47264786025`, pre-Task-040 head):** `verify` (`success`) and `browser-e2e` (`success`) completed cleanly; `prod-csp-pg-e2e` remained `in_progress` at last API poll (never inferred as `success`).
-- **VERIFIED LOCALLY (Task 040 Sandbox Execution — Built on `195/195` Pre-Task Parity with `d8d88ec4`):**
+  - **Run `#38` (`688ad11362a5ed5ee12e66ec0182b044766a6b11`, `47271336481`):** `verify`, `prod-csp-pg-e2e`, and `browser-e2e` all completed with **`success`**.
+- **VERIFIED LOCALLY (Tasks 041–050 Sandbox Execution — Local Unpushed Commits on Top of `688ad113`):**
   - `npm run lint` (`tsc --noEmit`): Passed with `0` errors.
-  - `npm test`: **`138` total subtests** across `20` `.test.ts` files (Phase 1: `16` files, `106` tests [`92` pass, `0` fail, `14` skip]; Phase 2: `4` files, `32` tests [`25` pass, `0` fail, `7` skip] = **`117` passing, `0` failing, `21` skipped** [`20` disposable PostgreSQL 16 integration tests + `1` live Gemini smoke test]) via `scripts/run-tests.mjs`.
-  - `npx tsx --test tests/task040StagingVerification.test.ts`: `8/8` passing (`0` failed).
-  - `npm run build` (`vite build`): Succeeded (`1,983` modules transformed cleanly into `dist/`).
-  - **Staging Verification & Cutover CLI Checks:** `staging:verify --help` exits `0`; unconfigured `--mode=offline --json` exits `1` (`RELEASE_BLOCKED`, `highestStage: CODE_READY`, `connectivityVerified: false`); `--mode=synthetic --json` exits `0` with clean parseable JSON (`7` synthetic Areas A–F checks `PASS`, `12` live checks `NOT_RUN`, `6` config checks `FAIL`, `releaseGate.status: RELEASE_BLOCKED`, zero secret leakage).
-  - **Headless Chromium Browser E2E:** Passed locally for `tests/browserE2E.mjs` (`BROWSER_E2E_PASSED`, PDF `21,821` bytes / XLSX `7,665` bytes), `tests/browserAuthInvitationE2E.mjs` (`AUTH_INVITATION_BROWSER_E2E_PASSED`), and `node --import tsx tests/browserPublicWebsiteE2E.mjs` (`PUBLIC_WEBSITE_BROWSER_E2E_PASSED`).
+  - `npm test`: **`142` total subtests** across `21` `.test.ts` files (Phase 1: `17` files, `110` tests [`96` pass, `0` fail, `14` skip]; Phase 2: `4` files, `32` tests [`25` pass, `0` fail, `7` skip] = **`121` passing, `0` failing, `21` skipped** [`20` disposable PostgreSQL 16 integration tests + `1` live Gemini smoke test]) via `scripts/run-tests.mjs`.
+  - `tests/task041HardeningAndA11y.test.ts`: `4/4` passing (programmatic `options.appUrl` CORS matching, email/auth failure log secret redaction, `tsx` runtime packaging & Cloud Run HTTP lifecycle contracts, and React `ErrorBoundary`/accessibility assertions).
+  - `npm run build` (`vite build`): Succeeded (`1,984` modules transformed cleanly into `dist/` in `2.05s`).
+  - **Staging Verification & Cutover CLI Checks:** `staging:verify --help` exits `0`; unconfigured `--mode=offline --json` exits `1` (`RELEASE_BLOCKED`, `highestStage: CODE_READY`, `connectivityVerified: false`); `--mode=synthetic --json` exits `0` (`7` synthetic Areas A–F checks `PASS`, `12` live checks `NOT_RUN`, `6` config checks `FAIL`, `releaseGate.status: RELEASE_BLOCKED`, `cleanupSummary: 1/1`, zero secret leakage).
+  - **Headless Chromium Browser E2E + UX/Overflow Probe:** Passed locally for `tests/browserE2E.mjs` (`BROWSER_E2E_PASSED`, PDF `21,821` bytes / XLSX `7,666` bytes), `tests/browserAuthInvitationE2E.mjs` (`AUTH_INVITATION_BROWSER_E2E_PASSED`), and `node --import tsx tests/browserPublicWebsiteE2E.mjs` (`PUBLIC_WEBSITE_BROWSER_E2E_PASSED`), plus desktop (`1440x900`) & mobile (`390x844`) zero-overflow, Escape-key modal close, and keyboard `Enter` row activation checks.
   - **Refusal Guard Check:** Verified `tests/browserProdCspPG16E2E.mjs` and `staging:verify --mode=live-staging` (without `--confirm-live-staging` + `--operator-authorized` or targeting prod/loopback SQL) fail fast and refuse cleanly.
 - **BLOCKED / SKIPPED in Current Container (Requires External Live Keys / External Infra):**
-  - Local disposable PostgreSQL 16 (`20` skipped PG subtests locally — passed remotely in CI Run `#36` and `verify` Run `#37`), live Gemini API (`1` skipped test in `tests/extractionValidation.test.ts`; `costVerified: false`), and live staging cloud service connectivity probes (Cloud SQL, S3/R2 bucket, Resend DNS/API, Firebase Authorized Domains/IAM, `ERROR_WEBHOOK_URL`). Managed Cloud SQL and production services were intentionally never connected or mutated.
+  - Local disposable PostgreSQL 16 (`20` skipped PG subtests locally — passed remotely in CI Run `#38`), live Gemini API (`1` skipped test in `tests/extractionValidation.test.ts`; `costVerified: false`), and live staging cloud service connectivity probes (Cloud SQL, S3/R2 bucket, Resend DNS/API, Firebase Authorized Domains/IAM, `ERROR_WEBHOOK_URL`). Managed Cloud SQL and production services were intentionally never connected or mutated.
 
 ### `xlsx@0.18.5` Replacement Regression Gate (Verified in Task 013)
 All four regression gates passed after uninstalling `xlsx@0.18.5`:

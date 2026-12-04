@@ -313,7 +313,10 @@ export function OrganizationView({
       )}
 
       {error && (
-        <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-lg">
+        <div
+          role="alert"
+          className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-lg"
+        >
           {error}
         </div>
       )}
@@ -332,6 +335,7 @@ export function OrganizationView({
           <div className="text-sm font-semibold text-[#0F172A]">Create Organization</div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <input
+              aria-label="New organization name"
               required
               value={newOrgName}
               onChange={(e) => setNewOrgName(e.target.value)}
@@ -339,6 +343,7 @@ export function OrganizationView({
               className="px-3 py-2 border border-[#E2E8F0] rounded-md"
             />
             <select
+              aria-label="New organization default currency"
               value={newOrgCurrency}
               onChange={(e) =>
                 setNewOrgCurrency(e.target.value as 'INR' | 'USD' | 'GBP' | 'EUR')
@@ -351,6 +356,7 @@ export function OrganizationView({
               <option value="EUR">EUR (€)</option>
             </select>
             <select
+              aria-label="New organization tax regime"
               value={newOrgRegime}
               onChange={(e) => setNewOrgRegime(e.target.value as TaxRegime)}
               className="px-3 py-2 border border-[#E2E8F0] rounded-md bg-white"
@@ -466,6 +472,7 @@ export function OrganizationView({
                         <td className="py-3 px-4">
                           {canManageTeam && m.userId !== user.id ? (
                             <select
+                              aria-label={`Role for ${m.fullName}`}
                               value={m.role}
                               onChange={(e) =>
                                 handleRoleChange(m.userId, e.target.value as UserRole)
@@ -498,10 +505,12 @@ export function OrganizationView({
                           <td className="py-3 px-4 text-right">
                             {m.userId !== user.id && (
                               <button
+                                type="button"
                                 onClick={() => handleRemoveMember(m.userId)}
                                 disabled={busyKey === `rem-${m.userId}`}
                                 className="p-1 text-[#475569] hover:text-[#DC2626]"
                                 title="Remove member"
+                                aria-label={`Remove ${m.fullName} from organization`}
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -533,6 +542,7 @@ export function OrganizationView({
                 )}
                 <form onSubmit={handleInviteSubmit} className="space-y-3">
                   <input
+                    aria-label="Colleague email address"
                     type="email"
                     required
                     value={inviteEmail}
@@ -542,6 +552,7 @@ export function OrganizationView({
                   />
                   <div className="flex gap-2">
                     <select
+                      aria-label="Invited member role"
                       value={inviteRole}
                       onChange={(e) => setInviteRole(e.target.value as UserRole)}
                       className="flex-1 px-3 py-2 border border-[#E2E8F0] rounded-md bg-white"
