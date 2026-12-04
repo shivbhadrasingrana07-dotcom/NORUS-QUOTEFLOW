@@ -234,6 +234,8 @@ export function redactSensitiveText(
     'S3_SECRET_ACCESS_KEY',
     'S3_ACCESS_KEY_ID',
     'RESEND_API_KEY',
+    'FIREBASE_SERVICE_ACCOUNT_KEY',
+    'ERROR_WEBHOOK_URL',
   ];
   for (const envName of secretEnvNames) {
     for (const source of [process.env, extraEnv]) {

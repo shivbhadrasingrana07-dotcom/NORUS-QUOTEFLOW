@@ -417,6 +417,7 @@ export function RfqEditModal({
                       <td className="py-1.5 px-2">
                         <input
                           type="text"
+                          aria-label={`Line ${idx + 1} SKU`}
                           disabled={bomAndCurrencyLocked}
                           value={row.skuCode}
                           onChange={(e) =>
@@ -431,6 +432,7 @@ export function RfqEditModal({
                         <input
                           type="text"
                           required
+                          aria-label={`Line ${idx + 1} Item Description`}
                           disabled={bomAndCurrencyLocked}
                           value={row.description}
                           onChange={(e) =>
@@ -448,6 +450,7 @@ export function RfqEditModal({
                           type="number"
                           min="0.01"
                           step="any"
+                          aria-label={`Line ${idx + 1} Quantity`}
                           disabled={bomAndCurrencyLocked}
                           value={row.quantity}
                           onChange={(e) =>
@@ -463,6 +466,7 @@ export function RfqEditModal({
                       <td className="py-1.5 px-2">
                         <input
                           type="text"
+                          aria-label={`Line ${idx + 1} UOM`}
                           disabled={bomAndCurrencyLocked}
                           value={row.uom}
                           onChange={(e) =>
@@ -477,6 +481,7 @@ export function RfqEditModal({
                         <input
                           type="number"
                           step="any"
+                          aria-label={`Line ${idx + 1} Target Unit Price`}
                           disabled={bomAndCurrencyLocked}
                           value={row.targetUnitPrice}
                           onChange={(e) =>

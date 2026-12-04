@@ -11,7 +11,7 @@ import {
   SourceTrace,
 } from '../src/types.ts';
 import { recomputeQuotation } from './normalization.ts';
-import { isPlaceholderSecret, stripSurroundingQuotes } from './security.ts';
+import { isPlaceholderSecret, redactSensitiveText, stripSurroundingQuotes } from './security.ts';
 import {
   colIndexToLetter,
   MAX_SPREADSHEET_BYTES,
@@ -101,13 +101,8 @@ export function normalizeGeminiUsageMetadata(
   };
 }
 
-function sanitizeErrorMessage(raw: string): string {
-  const apiKey = process.env.GEMINI_API_KEY;
-  let msg = raw || 'Quotation extraction failed.';
-  if (apiKey && apiKey.length > 4) {
-    msg = msg.split(apiKey).join('[REDACTED]');
-  }
-  return msg.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]');
+export function sanitizeErrorMessage(raw: string): string {
+  return redactSensitiveText(raw || 'Quotation extraction failed.');
 }
 
 function getGeminiClient(): GoogleGenAI {

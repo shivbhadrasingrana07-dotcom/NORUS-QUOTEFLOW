@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Building2,
   ChevronDown,
@@ -60,6 +60,18 @@ export function Sidebar({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [switching, setSwitching] = useState(false);
+
+  useEffect(() => {
+    if (!mobileOpen && !orgMenuOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (orgMenuOpen) setOrgMenuOpen(false);
+        if (mobileOpen) setMobileOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, orgMenuOpen]);
 
   const navItems: Array<{
     id: NavSection;
@@ -124,6 +136,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={() => setOrgMenuOpen((v) => !v)}
+            aria-expanded={orgMenuOpen}
+            aria-haspopup="menu"
+            aria-label={`Active organization ${activeOrganization.name}`}
             className="mt-2 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] hover:bg-slate-100 text-left transition-colors"
           >
             <div className="min-w-0">
@@ -139,7 +154,11 @@ export function Sidebar({
         )}
 
         {!demoMode && orgMenuOpen && (
-          <div className="absolute left-3 right-3 top-[92px] bg-white border border-[#E2E8F0] rounded-lg shadow-lg p-1.5 z-40">
+          <div
+            role="menu"
+            aria-label="Switch organization"
+            className="absolute left-3 right-3 top-[92px] bg-white border border-[#E2E8F0] rounded-lg shadow-lg p-1.5 z-40"
+          >
             <div className="px-2 py-1 text-[11px] font-medium text-[#475569]">
               Switch Organization
             </div>
@@ -275,7 +294,12 @@ export function Sidebar({
       </div>
 
       {mobileOpen && (
-        <div className="lg:hidden fixed inset-0 z-50 flex">
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+        >
           <div className="w-64 max-w-[80vw] h-full relative z-10">
             <button
               onClick={() => setMobileOpen(false)}

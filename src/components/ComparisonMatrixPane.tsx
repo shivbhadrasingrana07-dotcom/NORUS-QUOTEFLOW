@@ -590,6 +590,7 @@ export function ComparisonMatrixPane({
                               <input
                                 type="radio"
                                 name={`split-${item.id}`}
+                                aria-label={`Select ${sup?.name || q.supplierId} for ${item.description}`}
                                 disabled={!lineSelectable}
                                 checked={isSplitChosen}
                                 onChange={() =>

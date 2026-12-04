@@ -2,8 +2,8 @@
 
 **Decision Date:** 2026-12-04  
 **Overall Public Launch Verdict:** **`NO-GO` (`PUBLISHING_AUTHORIZED: BLOCKED`)**  
-**Overall Assisted Private Pilot Readiness:** **`CODE_READY — BLOCKED ON STAGING INFRASTRUCTURE, LIVE GEMINI CALIBRATION & ADULT LEGAL SIGN-OFF`**  
-**Reviewed Code Baseline:** Remote `main` `688ad11362a5ed5ee12e66ec0182b044766a6b11` (CI Run `#38` passing) + local unpushed Task 041 hardening & accessibility patches (`121` passing local unit/API tests, `3` Playwright E2E suites passing).
+**Overall Assisted Private Pilot Readiness:** **`CODE_READY` (Local) — PENDING PUSH FOR `CI_GREEN`, STAGING INFRASTRUCTURE, LIVE GEMINI CALIBRATION & ADULT LEGAL SIGN-OFF**  
+**Reviewed Code Baseline:** Remote `main` `f7f97b647f05c08a155bda265c77725d033c0245` (CI Run `#39` failed on `tests/task041HardeningAndA11y.test.ts` under `NODE_ENV=test`) + Task 051 local fixes (`122` passing local tests in both default & `NODE_ENV=test`, synced `package-lock.json`, non-breaking `npm audit fix` `10 -> 8`, unified error log redaction, ARIA polish, and `3` Chromium E2E suites passing).
 
 ---
 
@@ -11,15 +11,16 @@
 
 | Gate Identifier | Gate Status | Honest Evidence Basis & Remaining Blockers |
 | :--- | :---: | :--- |
-| **`CODE_READY`** | **PASS** *(Local Unpushed)* | `npm run lint` (`0` errors), `npm run build` (`1984` modules), `npm test` (`121` pass, `0` fail, `21` env-skips), and 3 Playwright E2E suites pass locally; remote `688ad113` passed CI Run `#38`. Local commits must be pushed & pass CI before staging deploy. |
-| **`SECURITY_READY`** | **PASS (Code)** / **BLOCKED (Live Infra)** | App security controls (`scrypt`, CSRF, CORS `options.appUrl`, fail-closed secrets/S3/Resend/Firebase `checkRevoked`, redacted logging, CSP enforce, subprocess spreadsheet isolation, PoC tests) pass. Live Cloud SQL/S3/Resend/Firebase/KMS settings await external provisioning. |
+| **`CODE_READY`** | **PASS** *(Local Unpushed)* | `npm run lint` (`0` errors), `npm run build` (`1984` modules in `1.81s`), `npm test` & `NODE_ENV=test SESSION_SECRET=... npm test` (`122` pass, `0` fail, `21` env-skips), and 3 Playwright Chromium E2E suites + ARIA/overflow probes pass locally. |
+| **`CI_GREEN`** | **BLOCKED (Pending Push)** | Remote `f7f97b64` failed CI Run `#39` in `verify`. Task 051 fixed `tests/task041HardeningAndA11y.test.ts` (`NODE_ENV=test` + rate-limit store isolation) and `package-lock.json`; requires push + green GitHub Actions Run (`#40+`) across `verify`, `browser-e2e`, and `prod-csp-pg-e2e`. |
+| **`SECURITY_READY`** | **PASS (Code)** / **BLOCKED (Live Infra)** | App security controls (`scrypt`, CSRF, CORS `options.appUrl`, fail-closed secrets/S3/Resend/Firebase `checkRevoked`, unified `redactSensitiveText` across auth/storage/Gemini errors, CSP enforce, subprocess spreadsheet isolation, PoC tests in `/walkthrough.md`) pass. Live Cloud SQL/S3/Resend/Firebase/KMS settings await external provisioning. |
 | **`WORKFLOW_READY`** | **PASS** | Complete Pre-PO RFQ, supplier/catalog archival, Gemini extraction schema, arithmetic verification gate, landed-cost comparison, split/non-L1 awards, PDF/XLSX exports, keyset audit pagination/export, and quota UI meters verified. |
-| **`STAGING_VERIFIED`** | **BLOCKED (`RELEASE_BLOCKED`)** | `staging:verify --mode=synthetic` passed all `7` synthetic checks (`cleanup: 1/1`), but `connectivityVerified: false` and `12` live-staging checks remain `NOT_RUN` due to unprovisioned staging services. |
-| **`PRODUCTION_READY`** | **BLOCKED (`NO-GO`)** | Cloud Run HTTP keep-alive & graceful shutdown shipped in code; blocked on Cloud SQL PITR + snapshot + `0001`–`0004` apply, `org-kalyani-hydraulics` claim, private S3/R2, Resend DNS, Firebase domains/IAM, `CSP_MODE=enforce`, and alerting. |
+| **`STAGING_VERIFIED`** | **BLOCKED (`RELEASE_BLOCKED`)** | `staging:verify --mode=synthetic` passed (`18` pass, `6` config fail, `12` live not-run, `cleanup: 1/1`), with `connectivityVerified: false` due to unprovisioned staging services. |
+| **`PRODUCTION_READY`** | **BLOCKED (`NO-GO`)** | Cloud Run HTTP keep-alive & graceful shutdown + `package-lock.json` `tsx` runtime sync shipped in code; blocked on Cloud SQL PITR + snapshot + `0001`–`0004` apply, `org-kalyani-hydraulics` claim, private S3/R2, Resend DNS, Firebase domains/IAM, `CSP_MODE=enforce`, and alerting. |
 | **`COMMERCIAL_READY`** | **BLOCKED (`NO-GO`)** | Public pricing tiers are unvalidated INR hypotheses (`0` paying customers), `costVerified: false` (no live Gemini token benchmark yet), self-serve billing/MoR absent, and pricing seat limits (`3`/`10`/`25`) are not enforced server-side. |
 | **`LEGAL_READY`** | **BLOCKED (`NO-GO`)** | Founder is under age 18: adult (`18+`) signatory/guardian or incorporated business entity required for contracts, payouts, tax/GST/LUT, and vendor accounts. Public `/terms`, `/privacy`, `/refund-policy`, `/security` still carry `REVIEW DRAFT` disclaimers. |
 | **`MARKETPLACE_PACKAGE_READY`** | **PARTIAL** | Positioning copy (`MARKETPLACE_LISTING_PACKAGE.md`) verified accurate and reconciled with `UsageQuotaPanel.tsx`; missing live product screenshots/video, pilot case studies, and adult publisher entity KYC. |
-| **`PUBLISHING_AUTHORIZED`** | **BLOCKED (`NO-GO`)** | Public marketplace listings (G2, Capterra, Cloud Marketplaces, AppSumo) and self-serve paid signups are **strictly unauthorized** until `STAGING_VERIFIED`, `PRODUCTION_READY`, `COMMERCIAL_READY`, and `LEGAL_READY` all pass. |
+| **`PUBLISHING_AUTHORIZED`** | **BLOCKED (`NO-GO`)** | Public marketplace listings (G2, Capterra, Cloud Marketplaces, AppSumo) and self-serve paid signups are **strictly unauthorized** until `CI_GREEN`, `STAGING_VERIFIED`, `PRODUCTION_READY`, `COMMERCIAL_READY`, and `LEGAL_READY` all pass. |
 
 ---
 

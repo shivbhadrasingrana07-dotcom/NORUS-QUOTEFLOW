@@ -4,6 +4,9 @@ import http from 'node:http';
 import path from 'node:path';
 import test from 'node:test';
 import { createApp } from '../server.ts';
+import { sanitizeErrorMessage } from '../server/geminiExtractor.ts';
+import { MemoryRateLimitStore } from '../server/rateLimiter.ts';
+import { redactSensitiveText } from '../server/security.ts';
 
 async function startEphemeralServer(app: Awaited<ReturnType<typeof createApp>>) {
   const srv = http.createServer(app);
@@ -26,6 +29,9 @@ test('createApp honors programmatic options.appUrl in CORS allowlist', async () 
     demoMode: false,
     appUrl: 'https://portal.norus-pilot.example',
     rateLimitHmacSecret: 'test-only-hmac-secret-0123456789abcdef',
+    rateLimitStore: new MemoryRateLimitStore(),
+    demoRateLimitStore: new MemoryRateLimitStore(),
+    db: {} as never,
     store: {
       resolveSession: async () => null,
       cleanupExpiredSessions: async () => 0,
@@ -56,65 +62,75 @@ test('server error logs redact secrets in register verification and forgot-passw
   const secretPgDsn = 'postgres://norus_user:SuperSecretPgPass123@10.0.0.5:5432/quoteflow';
   const secretBearer = 'Bearer re_test_secret_token_9876543210';
 
-  const capturedLogs: string[] = [];
+  const origNodeEnv = process.env.NODE_ENV;
   const origWarn = console.warn;
+  const capturedLogs: string[] = [];
   console.warn = (...args: unknown[]) => {
     capturedLogs.push(args.map((a) => String(a)).join(' '));
   };
 
-  const app = await createApp({
-    enableVite: false,
-    demoMode: false,
-    appUrl: 'http://127.0.0.1:3000',
-    rateLimitHmacSecret: 'test-only-hmac-secret-0123456789abcdef',
-    emailProvider: {
-      mode: 'resend',
-      send: async () => {
-        throw new Error(`SMTP failure ${secretPgDsn} ${secretBearer}`);
-      },
-      getStatus: () => ({
+  let srv: Awaited<ReturnType<typeof startEphemeralServer>> | null = null;
+  try {
+    // Monitoring intentionally suppresses console output when NODE_ENV=test;
+    // temporarily switch to development inside this isolated process and always restore.
+    process.env.NODE_ENV = 'development';
+
+    const app = await createApp({
+      enableVite: false,
+      demoMode: false,
+      appUrl: 'http://127.0.0.1:3000',
+      rateLimitHmacSecret: 'test-only-hmac-secret-0123456789abcdef',
+      rateLimitStore: new MemoryRateLimitStore(),
+      demoRateLimitStore: new MemoryRateLimitStore(),
+      db: {} as never,
+      emailProvider: {
         mode: 'resend',
-        configured: true,
-        senderValid: true,
-      }),
-    },
-    store: {
-      resolveSession: async () => null,
-      registerWithPassword: async () => ({
-        user: {
-          id: 'usr-redact-1',
+        send: async () => {
+          throw new Error(`SMTP failure ${secretPgDsn} ${secretBearer}`);
+        },
+        getStatus: () => ({
+          mode: 'resend',
+          configured: true,
+          senderValid: true,
+        }),
+      },
+      store: {
+        resolveSession: async () => null,
+        registerWithPassword: async () => ({
+          user: {
+            id: 'usr-redact-1',
+            email: 'buyer@example.test',
+            fullName: 'Buyer',
+            title: 'Manager',
+            emailVerified: false,
+            hasPassword: true,
+            hasGoogleLinked: false,
+          },
+          activeOrganization: {
+            id: 'org-redact-1',
+            slug: 'redact-org',
+            name: 'Redact Org',
+            countryCode: 'IN',
+            defaultCurrency: 'INR',
+            taxRegime: 'INDIA_GST',
+            defaultTaxCreditable: true,
+            role: 'owner',
+          },
+          organizations: [],
+          rawSessionToken: 'raw-sess-tok',
+          csrfToken: 'csrf-tok',
+          rawVerificationToken: 'raw-verify-tok',
+        }),
+        createPasswordResetToken: async () => ({
           email: 'buyer@example.test',
           fullName: 'Buyer',
-          title: 'Manager',
-          emailVerified: false,
-          hasPassword: true,
-          hasGoogleLinked: false,
-        },
-        activeOrganization: {
-          id: 'org-redact-1',
-          slug: 'redact-org',
-          name: 'Redact Org',
-          countryCode: 'IN',
-          defaultCurrency: 'INR',
-          taxRegime: 'INDIA_GST',
-          defaultTaxCreditable: true,
-          role: 'owner',
-        },
-        organizations: [],
-        rawSessionToken: 'raw-sess-tok',
-        csrfToken: 'csrf-tok',
-        rawVerificationToken: 'raw-verify-tok',
-      }),
-      createPasswordResetToken: async () => ({
-        email: 'buyer@example.test',
-        fullName: 'Buyer',
-        rawToken: 'raw-reset-tok',
-      }),
-    } as never,
-  });
+          rawToken: 'raw-reset-tok',
+        }),
+      } as never,
+    });
 
-  const srv = await startEphemeralServer(app);
-  try {
+    srv = await startEphemeralServer(app);
+
     const regRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -142,11 +158,38 @@ test('server error logs redact secrets in register verification and forgot-passw
     assert.ok(combinedLogs.includes('[REDACTED]'));
   } finally {
     console.warn = origWarn;
-    await srv.close();
+    if (origNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = origNodeEnv;
+    }
+    if (srv) {
+      await srv.close();
+    }
   }
 });
 
-test('runtime packaging and graceful server lifecycle contracts hold', () => {
+test('Gemini extractor and security log helpers redact all credential and DSN forms', () => {
+  const sanitized = sanitizeErrorMessage(
+    'Upstream AIzaSyDummyTestKey123456789012345 failed with postgres://u:SecretPass99@db.internal:5432/app and Bearer tok_abc123xyz789'
+  );
+  assert.equal(sanitized.includes('AIzaSyDummyTestKey'), false);
+  assert.equal(sanitized.includes('SecretPass99'), false);
+  assert.equal(sanitized.includes('tok_abc123xyz789'), false);
+  assert.ok(sanitized.includes('[REDACTED]'));
+
+  const extraRedacted = redactSensitiveText(
+    'Webhook https://hooks.slack.com/services/T00/B00/SECRET_HOOK and SA {"private_key":"my-sa-secret-value-1234"} failed',
+    {
+      ERROR_WEBHOOK_URL: 'https://hooks.slack.com/services/T00/B00/SECRET_HOOK',
+      FIREBASE_SERVICE_ACCOUNT_KEY: '{"private_key":"my-sa-secret-value-1234"}',
+    }
+  );
+  assert.equal(extraRedacted.includes('SECRET_HOOK'), false);
+  assert.equal(extraRedacted.includes('my-sa-secret-value-1234'), false);
+});
+
+test('runtime packaging, lockfile sync, and graceful server lifecycle contracts hold', () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
     scripts: Record<string, string>;
     dependencies: Record<string, string>;
@@ -159,6 +202,33 @@ test('runtime packaging and graceful server lifecycle contracts hold', () => {
     'tsx must live in dependencies so npm ci --omit=dev && npm start succeeds'
   );
   assert.equal(pkg.devDependencies.tsx, undefined);
+
+  const lock = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'package-lock.json'), 'utf8')
+  ) as {
+    packages: Record<
+      string,
+      {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+        dev?: boolean;
+      }
+    >;
+  };
+  assert.ok(
+    lock.packages['']?.dependencies?.tsx,
+    'package-lock.json root dependencies must include tsx'
+  );
+  assert.equal(
+    lock.packages['']?.devDependencies?.tsx,
+    undefined,
+    'package-lock.json root devDependencies must not include tsx'
+  );
+  assert.equal(
+    lock.packages['node_modules/tsx']?.dev,
+    undefined,
+    'package-lock.json node_modules/tsx must not be marked dev-only'
+  );
 
   const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
   assert.ok(serverSource.includes('keepAliveTimeout = 65_000'));
@@ -180,6 +250,29 @@ test('frontend ErrorBoundary and keyboard/ARIA accessibility contracts hold', ()
   assert.ok(modalTsx.includes("event.key === 'Escape'"));
   assert.ok(modalTsx.includes('role="alert"'));
 
+  const editModalTsx = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/RfqEditModal.tsx'),
+    'utf8'
+  );
+  assert.ok(editModalTsx.includes('role="dialog"'));
+  assert.ok(editModalTsx.includes('aria-label={`Line ${idx + 1} Item Description`}'));
+  assert.ok(editModalTsx.includes('aria-label={`Line ${idx + 1} Target Unit Price`}'));
+
+  const sidebarTsx = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/Sidebar.tsx'),
+    'utf8'
+  );
+  assert.ok(sidebarTsx.includes('aria-expanded={orgMenuOpen}'));
+  assert.ok(sidebarTsx.includes('aria-haspopup="menu"'));
+  assert.ok(sidebarTsx.includes("event.key === 'Escape'"));
+  assert.ok(sidebarTsx.includes('role="dialog"'));
+
+  const matrixTsx = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ComparisonMatrixPane.tsx'),
+    'utf8'
+  );
+  assert.ok(matrixTsx.includes('aria-label={`Select ${sup?.name || q.supplierId} for ${item.description}`}'));
+
   const dashboardTsx = fs.readFileSync(
     path.resolve(process.cwd(), 'src/components/DashboardView.tsx'),
     'utf8'
@@ -194,3 +287,4 @@ test('frontend ErrorBoundary and keyboard/ARIA accessibility contracts hold', ()
   assert.ok(authTsx.includes('htmlFor="auth-login-email"'));
   assert.ok(authTsx.includes('role="alert"'));
 });
+
