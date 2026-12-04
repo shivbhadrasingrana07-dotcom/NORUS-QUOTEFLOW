@@ -217,29 +217,40 @@ export function clearAuthCookies(req: Request, res: Response): void {
   ]);
 }
 
-export function redactSensitiveText(raw: string): string {
+export function redactSensitiveText(
+  raw: string,
+  extraEnv?: Record<string, string | undefined>
+): string {
   let msg = raw || '';
-  for (const envName of [
+  const secretEnvNames = [
     'GEMINI_API_KEY',
     'SESSION_SECRET',
     'RATE_LIMIT_HMAC_SECRET',
     'SQL_PASSWORD',
     'SQL_ADMIN_PASSWORD',
+    'TEST_SQL_PASSWORD',
+    'TEST_DATABASE_URL',
+    'DATABASE_URL',
     'S3_SECRET_ACCESS_KEY',
     'S3_ACCESS_KEY_ID',
     'RESEND_API_KEY',
-  ]) {
-    const val = process.env[envName];
-    if (val && val.length > 4) {
-      msg = msg.split(val).join('[REDACTED]');
+  ];
+  for (const envName of secretEnvNames) {
+    for (const source of [process.env, extraEnv]) {
+      const val = source?.[envName];
+      if (val && val.length > 4) {
+        msg = msg.split(val).join('[REDACTED]');
+      }
     }
   }
   return msg
+    .replace(/\b(postgres(?:ql)?:\/\/)([^:\s/@]+):([^@\s/]+)@/gi, '$1[REDACTED]:[REDACTED]@')
+    .replace(/\b(postgres(?:ql)?:\/\/)([^@\s/:]+)@/gi, '$1[REDACTED]@')
     .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]')
     .replace(/\bre_(?:live|test)_[A-Za-z0-9_]{8,}/g, '[REDACTED]')
     .replace(
-      /\b(secretAccessKey|secret_access_key|apiKey|api_key|password|passwd|sessionSecret)\s*([=:])\s*([^\s,;]+)/gi,
+      /\b(secretAccessKey|secret_access_key|apiKey|api_key|password|passwd|sessionSecret|rateLimitHmacSecret)\s*([=:])\s*([^\s,;]+)/gi,
       '$1$2[REDACTED]'
     );
 }

@@ -42,6 +42,9 @@
 | `DEFAULT_NEW_ORG_PLAN` | No | `'starter'` | Default `plan_tier` assigned to newly registered/created organizations (`starter` \| `professional` \| `business` \| `legacy`). Existing DB rows default `'legacy'` |
 | `DEPLOY_ENV` / `TARGET_ENV` | Recommended (`staging`/`production`) | *(unset)* | Explicit environment label used by `server/targetGuard.ts` and `npm run staging:preflight` to classify target resources and block staging/production mix-ups |
 | `PROD_APP_URL`, `PROD_SQL_HOST`, `PROD_SQL_DB_NAME`, `PROD_S3_BUCKET` | Optional (staging preflight guard) | *(unset)* | Non-secret production resource identifiers optionally supplied during staging cutover preflight so `npm run staging:preflight -- --env=staging` fails immediately on any resource overlap |
+| `STAGING_LIVE_VERIFY_AUTHORIZED` | For live verification CLI | `'false'` | Explicit operator authorization required alongside `--confirm-live-staging` and `--target=staging` when executing `npm run staging:verify -- --mode=live-staging` |
+| `APPROVED_TEST_EMAILS` | For Resend test probe | *(unset)* | Comma-separated internal test mailbox allowlist permitted to receive `--send-test-email` verification probes (blocks `@example.com`/`.local` and customer domains) |
+| `ENABLE_LIVE_GEMINI_VERIFICATION` | For live Gemini check | `'false'` | Cost guard for `staging:verify`; must be `'true'` (or `--enable-live-gemini`) before running controlled synthetic-quote `gemini-4-hydrogen` quality & token verification |
 
 ## Key NPM Scripts (`package.json`)
 
@@ -59,6 +62,7 @@
 | `npm run org:bootstrap-owner` | `tsx scripts/bootstrap-org-owner.ts` | Inspect (`--inspect`) or safely bootstrap the first owner (`--issue-token` / `--claim-direct`) for an owner-less org with `--target=`, `--confirm-org=`, redacted claim URL default (`--reveal-claim-url`), and verified-email default (`--allow-unverified`) |
 | `npm run ops:maintenance` | `tsx scripts/run-maintenance.ts` | Executes advisory-locked bounded-batch cleanup of expired sessions, tokens, invitations, rate buckets, orphan docs, and `.tmp` files |
 | `npm run staging:preflight` | `tsx scripts/staging-preflight.ts` | Offline staging/production readiness preflight (`--env=staging\|production`, `--json`): checks env vars, fail-closed guards, migration manifest checksums, and staging-vs-prod isolation without printing secrets or hitting live services |
+| `npm run staging:verify` | `tsx scripts/verify-staging.ts` | Staging integration verification & release gate CLI (`--mode=offline\|synthetic\|live-staging`, `--json`, `--out=<path>`, `--strict-gate`): verifies Areas A–F, evaluates 5 readiness dimensions, enforces `RELEASE_BLOCKED` vs `STAGING_VERIFIED`, and blocks production targets |
 
 ## First-Owner Bootstrap Runbook (`org-kalyani-hydraulics`)
 

@@ -26,9 +26,11 @@ node tests/browserE2E.mjs
 npm run build && node tests/browserAuthInvitationE2E.mjs && node --import tsx tests/browserPublicWebsiteE2E.mjs
 ```
 
-### Operational & Staging Cutover CLI Checks
+### Operational & Staging Cutover & Verification CLI Checks
 ```bash
 npm run staging:preflight -- --env=staging
+npm run staging:verify -- --mode=synthetic --json
+npm run staging:verify -- --mode=offline --json
 npm run db:migrate:schema -- --status --target=staging
 npm run db:migrate:schema -- --dry-run --target=staging
 npm run org:bootstrap-owner -- --inspect --org-id=org-kalyani-hydraulics --target=staging
@@ -41,20 +43,20 @@ One test in `tests/extractionValidation.test.ts` (`Live Gemini API extraction sm
 RUN_LIVE_GEMINI_TESTS=true GEMINI_API_KEY="your-key" npm test
 ```
 
-## Latest Verification Scope (Task 039 — Production Staging Readiness & Controlled Cutover Preparation)
-- **VERIFIED ON REMOTE CI (`main` @ `9f5c133d3c412c31ecc177184a1160abb96dca32`, GitHub Actions Run `#36`, `47173062518`, succeeding `1977956c` / Run `#35`):**
-  - **`verify` (`postgres:16-alpine`):** Executed consolidated `npm run db:migrate:schema -- --apply`, idempotency re-apply, `--rollback-to=0000 --confirm-destructive-rollback`, re-apply, `schema_migrations` + `21`-table SQL assertions, `npm run lint`, full `npm test` against real PostgreSQL 16, and `npm run build` — **Conclusion: `success`**.
-  - **`prod-csp-pg-e2e` (`postgres:16-alpine`):** Provisioned fresh PG16 database, applied `0000`–`0004`, booted `NODE_ENV=production` + `CSP_MODE=enforce` + `DEMO_MODE=false` + mock S3 with distinct runtime `crypto.randomBytes(32)` secrets, and passed `tests/browserProdCspPG16E2E.mjs` in Chromium — **Conclusion: `success`**.
-  - **`browser-e2e`:** Passed `tests/browserE2E.mjs`, `tests/browserAuthInvitationE2E.mjs`, and `tests/browserPublicWebsiteE2E.mjs` in headless Chromium — **Conclusion: `success`**.
-- **VERIFIED LOCALLY (Task 039 Sandbox Execution — Built on `190/190` Pre-Task Parity with `9f5c133d`):**
+## Latest Verification Scope (Task 040 — Staging Integration Verification & Release Evidence System)
+- **VERIFIED ON REMOTE CI (`main` baseline):**
+  - **Run `#36` (`9f5c133d3c412c31ecc177184a1160abb96dca32`, `47173062518`, succeeding `1977956c` / Run `#35`):** `verify`, `prod-csp-pg-e2e`, and `browser-e2e` all completed with **`success`**.
+  - **Run `#37` (`d8d88ec4ff8c07e67288b81df603860516f30fae`, `47264786025`, pre-Task-040 head):** `verify` (`success`) and `browser-e2e` (`success`) completed cleanly; `prod-csp-pg-e2e` remained `in_progress` at last API poll (never inferred as `success`).
+- **VERIFIED LOCALLY (Task 040 Sandbox Execution — Built on `195/195` Pre-Task Parity with `d8d88ec4`):**
   - `npm run lint` (`tsc --noEmit`): Passed with `0` errors.
-  - `npm test`: **`130` total subtests** across `19` `.test.ts` files (Phase 1: `15` files, `98` tests [`84` pass, `0` fail, `14` skip]; Phase 2: `4` files, `32` tests [`25` pass, `0` fail, `7` skip] = **`109` passing, `0` failing, `21` skipped** [`20` disposable PostgreSQL 16 integration tests + `1` live Gemini smoke test]) via `scripts/run-tests.mjs`.
+  - `npm test`: **`138` total subtests** across `20` `.test.ts` files (Phase 1: `16` files, `106` tests [`92` pass, `0` fail, `14` skip]; Phase 2: `4` files, `32` tests [`25` pass, `0` fail, `7` skip] = **`117` passing, `0` failing, `21` skipped** [`20` disposable PostgreSQL 16 integration tests + `1` live Gemini smoke test]) via `scripts/run-tests.mjs`.
+  - `npx tsx --test tests/task040StagingVerification.test.ts`: `8/8` passing (`0` failed).
   - `npm run build` (`vite build`): Succeeded (`1,983` modules transformed cleanly into `dist/`).
-  - **Cutover CLI Verification:** `staging:preflight --help`, `db:migrate:schema --help`, and `org:bootstrap-owner --help` exit `0`; unconfigured `staging:preflight --env=staging` fails cleanly (`exit 1`, `PASS=10 | WARNING=6 | FAIL=6 | ConfigGate=BLOCKED`, zero secret leakage); synthetic complete staging config `staging:preflight --env=staging --json` passes (`exit 0`, `22/22 PASS`, `connectivityVerified: false`).
-  - **Headless Chromium Browser E2E:** Passed locally for `tests/browserE2E.mjs` (`DEMO_MODE=true`), `tests/browserAuthInvitationE2E.mjs`, `node --import tsx tests/browserPublicWebsiteE2E.mjs`, and an isolated production-mode enforced CSP Chromium smoke test (`NODE_ENV=production`, `CSP_MODE=enforce`, `DEMO_MODE=false`).
-  - **Refusal Guard Check:** Verified `tests/browserProdCspPG16E2E.mjs` fails fast and refuses execution cleanly when no disposable `TEST_SQL_*` / `TEST_DATABASE_URL` test database is configured.
+  - **Staging Verification & Cutover CLI Checks:** `staging:verify --help` exits `0`; unconfigured `--mode=offline --json` exits `1` (`RELEASE_BLOCKED`, `highestStage: CODE_READY`, `connectivityVerified: false`); `--mode=synthetic --json` exits `0` with clean parseable JSON (`7` synthetic Areas A–F checks `PASS`, `12` live checks `NOT_RUN`, `6` config checks `FAIL`, `releaseGate.status: RELEASE_BLOCKED`, zero secret leakage).
+  - **Headless Chromium Browser E2E:** Passed locally for `tests/browserE2E.mjs` (`BROWSER_E2E_PASSED`, PDF `21,821` bytes / XLSX `7,665` bytes), `tests/browserAuthInvitationE2E.mjs` (`AUTH_INVITATION_BROWSER_E2E_PASSED`), and `node --import tsx tests/browserPublicWebsiteE2E.mjs` (`PUBLIC_WEBSITE_BROWSER_E2E_PASSED`).
+  - **Refusal Guard Check:** Verified `tests/browserProdCspPG16E2E.mjs` and `staging:verify --mode=live-staging` (without `--confirm-live-staging` + `--operator-authorized` or targeting prod/loopback SQL) fail fast and refuse cleanly.
 - **BLOCKED / SKIPPED in Current Container (Requires External Live Keys / External Infra):**
-  - Local disposable PostgreSQL 16 (`20` skipped PG subtests locally — executed and passed remotely in CI Run `#36`), live Gemini API smoke test (`1` skipped test in `tests/extractionValidation.test.ts`), and live staging/cloud service connectivity probes (Cloud SQL, S3/R2, Resend DNS/API, Firebase Authorized Domains/IAM, `ERROR_WEBHOOK_URL`). Managed Cloud SQL was intentionally never connected or mutated.
+  - Local disposable PostgreSQL 16 (`20` skipped PG subtests locally — passed remotely in CI Run `#36` and `verify` Run `#37`), live Gemini API (`1` skipped test in `tests/extractionValidation.test.ts`; `costVerified: false`), and live staging cloud service connectivity probes (Cloud SQL, S3/R2 bucket, Resend DNS/API, Firebase Authorized Domains/IAM, `ERROR_WEBHOOK_URL`). Managed Cloud SQL and production services were intentionally never connected or mutated.
 
 ### `xlsx@0.18.5` Replacement Regression Gate (Verified in Task 013)
 All four regression gates passed after uninstalling `xlsx@0.18.5`:
@@ -89,4 +91,5 @@ All four regression gates passed after uninstalling `xlsx@0.18.5`:
 | `tests/migrationRunner.test.ts` | Consolidated PG migration runner unit & gated PG16 suite *(Phase 2 serialized)*: manifest order/SHA-256 checks, `schema_migrations` ledger, idempotency, advisory lock contention, partial/checksum drift blocking, `--baseline`, `0001` preflight blockers, and rollback/re-apply |
 | `tests/task037Hardening.test.ts` | Task 037 hardening unit, HTTP & gated PG16 suite: streaming `audit-logs/export` (`>1000` rows, CSV formula neutralization, disconnect abort, mid-stream failure, `400` format), `resend-verification` & invite `502` / `delivery_failed` / `/retry`, rate-limit `429` + bucket isolation, `deleteSupplier` active-RFQ `409` guard, and excess discount validation + `INVALID` matrix labels |
 | `tests/task039StagingReadiness.test.ts` | Task 039 cutover safeguards unit & CLI subprocess suite: `classifySqlTarget` & `assertTargetEnvironmentGuard` staging/production/backup safety guards, `runStagingPreflight` complete/unconfigured/prod-collision/redaction/HTTP checks, non-mutating `planMigrations()` dry-run planner, `ownerBootstrap` CLI URL redaction & HTTPS enforcement, and `--help` / exit `1` CLI checks |
+| `tests/task040StagingVerification.test.ts` | Task 040 verification & release evidence suite (`8/8` passing): `redactSensitiveText` PG URI + `extraEnv` scrubbing, offline/synthetic verification across Areas A–F (`syntheticOnly: true` / `connectivityVerified: false`), `ResendEmailProvider.verifyConnectivity()` + `isApprovedTestEmailRecipient` allowlist guard, `runGeminiQualityEvaluation` clean vs. defect detection + `costVerified` honesty, `live-staging` safety/target refusals, `STAGING_VERIFIED` vs. security/cleanup/cost-guard `RELEASE_BLOCKED` gates, and `staging:verify` CLI exit codes |
 | `tests/browserProdCspPG16E2E.mjs` | *(CI PG16 `prod-csp-pg-e2e` job)* Chromium verification against real PG16 + `NODE_ENV=production` + `CSP_MODE=enforce` + `DEMO_MODE=false` + mock S3: verifies enforced CSP (`securitypolicyviolation` negative control), HSTS, `/api/health/ready`, register -> email verification -> login -> supplier/RFQ PG16 reload persistence with `0` unexpected CSP/console errors |

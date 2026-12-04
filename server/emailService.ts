@@ -27,12 +27,67 @@ export interface CapturedDevEmail extends EmailMessage {
   sentAt: string;
 }
 
-export function isValidSenderAddress(from: string): boolean {
+export function extractSenderAddress(from: string): string | null {
   const trimmed = String(from || '').trim();
-  if (!trimmed) return false;
+  if (!trimmed) return null;
   const angleMatch = trimmed.match(/<([^<>]+)>$/);
   const addr = angleMatch ? angleMatch[1].trim() : trimmed;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(addr) ? addr.toLowerCase() : null;
+}
+
+export function isValidSenderAddress(from: string): boolean {
+  return extractSenderAddress(from) !== null;
+}
+
+export function isApprovedTestEmailRecipient(
+  recipient: string | undefined | null,
+  approvedAllowlist: string | string[] | undefined | null
+): { approved: boolean; normalizedRecipient: string | null; reason?: string } {
+  const candidate = String(recipient || '').trim().toLowerCase();
+  if (!candidate || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate)) {
+    return { approved: false, normalizedRecipient: null, reason: 'Recipient must be a single valid email address.' };
+  }
+  const domain = candidate.split('@')[1] || '';
+  if (
+    domain === 'example.com' ||
+    domain === 'example.org' ||
+    domain === 'example.net' ||
+    domain.endsWith('.local') ||
+    domain.endsWith('.invalid')
+  ) {
+    return {
+      approved: false,
+      normalizedRecipient: candidate,
+      reason: `Refusing non-routable or placeholder test recipient domain "${domain}".`,
+    };
+  }
+
+  const rawList = Array.isArray(approvedAllowlist)
+    ? approvedAllowlist
+    : String(approvedAllowlist || '')
+        .split(/[,\s;]+/)
+        .filter(Boolean);
+  const normalizedAllowlist = new Set(
+    rawList
+      .map((item) => item.trim().toLowerCase())
+      .filter((item) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item))
+  );
+  if (normalizedAllowlist.size === 0) {
+    return {
+      approved: false,
+      normalizedRecipient: candidate,
+      reason:
+        'Approved test email allowlist (APPROVED_TEST_EMAILS / --approved-test-recipients) is empty; refusing live outbound verification send.',
+    };
+  }
+  if (!normalizedAllowlist.has(candidate)) {
+    return {
+      approved: false,
+      normalizedRecipient: candidate,
+      reason: 'Recipient email is not in the explicit approved test recipient allowlist.',
+    };
+  }
+  return { approved: true, normalizedRecipient: candidate };
 }
 
 export class DevOutboxEmailProvider implements EmailProvider {
@@ -162,6 +217,96 @@ export class ResendEmailProvider implements EmailProvider {
       configured: true,
       senderValid: isValidSenderAddress(this.fromAddress),
     };
+  }
+
+  async verifyConnectivity(
+    options: { fetchImpl?: typeof fetch; timeoutMs?: number } = {}
+  ): Promise<{
+    ok: boolean;
+    statusCode?: number;
+    senderDomain: string | null;
+    domainFound: boolean;
+    domainStatus: string | null;
+    verified: boolean;
+    error?: string;
+  }> {
+    const senderAddr = extractSenderAddress(this.fromAddress);
+    const senderDomain = senderAddr ? senderAddr.split('@')[1] || null : null;
+    const fetchFn = options.fetchImpl ?? fetch;
+    const timeoutMs = options.timeoutMs ?? this.timeoutMs;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchFn('https://api.resend.com/domains', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          Accept: 'application/json',
+        },
+        signal: controller.signal,
+      });
+
+      if (!res.ok) {
+        return {
+          ok: false,
+          statusCode: res.status,
+          senderDomain,
+          domainFound: false,
+          domainStatus: null,
+          verified: false,
+          error: `Resend domains API returned status ${res.status}`,
+        };
+      }
+
+      const payload = (await res.json()) as {
+        data?: Array<{ name?: unknown; status?: unknown }>;
+      };
+      const domains = Array.isArray(payload?.data) ? payload.data : [];
+      const match = senderDomain
+        ? domains.find(
+            (d) =>
+              typeof d?.name === 'string' &&
+              d.name.trim().toLowerCase() === senderDomain.toLowerCase()
+          )
+        : undefined;
+      const domainStatus =
+        match && typeof match.status === 'string' ? match.status.trim().toLowerCase() : null;
+      const verified = domainStatus === 'verified';
+
+      return {
+        ok: true,
+        statusCode: res.status,
+        senderDomain,
+        domainFound: Boolean(match),
+        domainStatus,
+        verified,
+        ...(!match
+          ? {
+              error: `Sender domain "${senderDomain || '(unknown)'}" was not found in Resend domains list.`,
+            }
+          : !verified
+            ? {
+                error: `Sender domain "${senderDomain}" is in status "${domainStatus}" (expected "verified").`,
+              }
+            : {}),
+      };
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const scrubbed = redactSensitiveText(rawMsg.split(this.apiKey).join('[REDACTED]'));
+      return {
+        ok: false,
+        senderDomain,
+        domainFound: false,
+        domainStatus: null,
+        verified: false,
+        error:
+          err instanceof Error && err.name === 'AbortError'
+            ? `Resend connectivity check timed out after ${timeoutMs}ms`
+            : scrubbed,
+      };
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

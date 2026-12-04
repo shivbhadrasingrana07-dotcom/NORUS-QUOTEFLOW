@@ -123,8 +123,8 @@ export function runStagingPreflight(options: StagingPreflightOptions = {}): Stag
   const pushCheck = (item: PreflightCheckItem) => {
     checks.push({
       ...item,
-      summary: redactSensitiveText(item.summary),
-      ...(item.remediation ? { remediation: redactSensitiveText(item.remediation) } : {}),
+      summary: redactSensitiveText(item.summary, env),
+      ...(item.remediation ? { remediation: redactSensitiveText(item.remediation, env) } : {}),
     });
   };
 

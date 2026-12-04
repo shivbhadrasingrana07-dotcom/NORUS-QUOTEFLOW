@@ -124,8 +124,8 @@ export function describeRedactedSqlTarget(
 
   return {
     targetClass: classifySqlTarget(env),
-    hostDisplay: host ? redactSensitiveText(host) : '(unset)',
-    database: dbName ? redactSensitiveText(dbName) : '(unset)',
+    hostDisplay: host ? redactSensitiveText(host, env) : '(unset)',
+    database: dbName ? redactSensitiveText(dbName, env) : '(unset)',
     userConfigured: Boolean(user && !isPlaceholderSecret(user)),
     passwordConfigured,
     sslEnabled,

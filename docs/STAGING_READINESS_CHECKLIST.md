@@ -115,6 +115,28 @@ Verified via `npm run staging:preflight -- --env=staging` against Secret Manager
      ```
    - Deliver the one-time URL out-of-band (never log/ticket it), verify founder completes sign-up / verified Google Sign-In, then confirm `activeOwnerCount: 1` and `FIRST_OWNER_BOOTSTRAPPED` / `OWNER_CLAIM_TOKEN_ISSUED` audit entries.
 
+### Gate D — Automated Integration Evidence & Release Gate (`npm run staging:verify`)
+
+Run the evidence-based verification CLI against the isolated staging target (never production):
+```bash
+# Safe local pipeline check (synthetic doubles; never implies live readiness):
+npm run staging:verify -- --mode=synthetic --json
+
+# Authorized live staging verification (only reaches STAGING_VERIFIED if ALL mandatory checks PASS):
+npm run staging:verify \
+  --mode=live-staging \
+  --confirm-live-staging \
+  --operator-authorized \
+  --target=staging \
+  --staging-url="https://<staging-domain>" \
+  --send-test-email --test-email="<approved-ops-mailbox>" --approved-test-recipients="<approved-ops-mailbox>" \
+  --enable-live-gemini \
+  --strict-gate \
+  --json --out=reports/staging-verification-evidence.json
+```
+- Confirm `releaseGate.status === "STAGING_VERIFIED"`, all 5 readiness dimensions (`configurationReadiness`, `connectivityReadiness`, `workflowReadiness`, `securityReadiness`, `operationalReadiness`) report `verifiedLive: true` with `failed === 0`, `blocked === 0`, `notRun === 0`, and `cleanupSummary.failed === 0`.
+- Remember: `STAGING_VERIFIED` validates the **isolated staging environment only** (`productionReadinessStatus: "NOT_AUTHORIZED_STAGING_ONLY"`) and never authorizes production launch without separate production cutover, backups, and legal governance.
+
 ---
 
 ## 5. Rollback Considerations & Failure Handling
