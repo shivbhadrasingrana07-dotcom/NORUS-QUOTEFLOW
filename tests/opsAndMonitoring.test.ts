@@ -774,6 +774,17 @@ test(
     (err: unknown) => err instanceof BootstrapError && err.statusCode === 404
   );
 
+  await assert.rejects(
+    () =>
+      bootstrapFirstOwnerDirect({
+        db,
+        organizationId: orgDirectId,
+        userEmail: founderEmail,
+        requireVerifiedEmail: true,
+      }),
+    (err: unknown) => err instanceof BootstrapError && err.statusCode === 403
+  );
+
   const bootResult = await bootstrapFirstOwnerDirect({
     db,
     organizationId: orgDirectId,

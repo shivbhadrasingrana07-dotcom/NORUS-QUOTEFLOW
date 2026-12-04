@@ -1,13 +1,13 @@
 # Backup and Recovery Runbook — NORUS QUOTEFLOW
 
 > **Purpose:** Protect tenant procurement data, quotation files, and schema integrity across staging and production through verified backups, tested rollbacks, and durable storage recovery.
-> **Critical Rule:** Never execute DDL (`drizzle/0001`–`0004` or future migrations) against staging or production Cloud SQL without first taking and verifying a recent backup/snapshot and obtaining explicit change authorization.
+> **Critical Rule:** Never execute DDL (`drizzle/0000`–`0004` or future migrations) against staging or production Cloud SQL without first taking and verifying a recent backup/snapshot (`--confirm-backup-id=<ID>`) and obtaining explicit change authorization.
 
 ---
 
 ## 1. Prerequisites & Responsible Roles
 
-- **Prerequisites:** GCP Cloud SQL Admin / Backup Operator role (for `gcloud sql backups`), S3/R2 bucket versioning/lifecycle access, and `psql` / migration CLI connectivity via Cloud SQL Auth Proxy or authorized bastion.
+- **Prerequisites:** GCP Cloud SQL Admin / Backup Operator role (for `gcloud sql backups`), S3/R2 bucket versioning/lifecycle access, and migration CLI connectivity via Cloud SQL Auth Proxy or authorized bastion.
 - **Responsible Roles:** Database / Infrastructure Owner (snapshots, PITR, migration/rollback execution) + Application On-Call Engineer (traffic pause, outbox inspection, `/api/health/ready` verification).
 
 ---
@@ -17,34 +17,55 @@
 | Asset | Required Protection | Verification Method |
 | :--- | :--- | :--- |
 | **Cloud SQL PostgreSQL** | Automated daily backups + **7-day Point-in-Time Recovery (PITR)** enabled; on-demand backup (`gcloud sql backups create`) before every schema migration or release cutover | `gcloud sql instances describe <INSTANCE>` confirms `backupConfiguration.enabled=true` & `pointInTimeRecoveryEnabled=true`; list backups before migration |
-| **Private S3 / R2 Bucket** | Bucket versioning enabled; soft-delete / lifecycle transition policy on non-current object versions (`>= 30 days`) | Verify bucket versioning status and Confirm `storage_deletion_outbox` cleans deleted objects deliberately |
+| **Private S3 / R2 Bucket** | Bucket versioning enabled; soft-delete / lifecycle transition policy on non-current object versions (`>= 30 days`) | Verify bucket versioning status and confirm `storage_deletion_outbox` cleans deleted objects deliberately |
 | **Secrets & Env Config** | Versioned in Google Secret Manager (retain `N-1` active versions briefly during rotation) | Inspect Secret Manager versions without printing secret values |
 
 ---
 
-## 3. Pre-Migration Safe Execution Procedure
+## 3. Pre-Migration Safe Execution Procedure (`server/migrationRunner.ts`)
+
+`npm run db:migrate:schema` (`scripts/apply-pg-migrations.ts`) enforces target guards (`--target=staging` / `--target=production --confirm-production`), backup confirmation (`--confirm-backup-id=<BACKUP_ID>`), advisory lock `739104285109`, SHA-256 `public.schema_migrations` ledger checks, and read-only `--dry-run` planning:
 
 1. **Take & Verify On-Demand Snapshot:**
-   - Run `gcloud sql backups create --instance=<INSTANCE> --description="pre-migration-<YYYYMMDD>"` and wait for status `SUCCESSFUL`.
-2. **Verify Clean Target State & Inspect Ledger:**
-   - Run `npm run db:migrate:schema -- --status` (and `--baseline=0000` only if upgrading an existing DB created before `schema_migrations` tracking).
-   - Confirm `psql ... -v ON_ERROR_STOP=1 -f drizzle/0001_tenant_integrity_preflight.sql` returns zero duplicate supplier names/GSTINs and zero cross-organization child-row mismatches (`--apply` also enforces this preflight inside a transaction).
+   - Run `gcloud sql backups create --instance=<INSTANCE> --description="pre-migration-<YYYYMMDD>"` and wait for status `SUCCESSFUL`. Record the exact `<BACKUP_ID>`.
+2. **Inspect Status & Run Non-Mutating Dry-Run Plan:**
+   ```bash
+   npm run db:migrate:schema -- --status --target=staging
+   npm run db:migrate:schema -- --dry-run --target=staging
+   ```
+   - `--dry-run` inspects `public.schema_migrations` + structural database objects without writing DDL or ledger rows, previews read-only `0001` tenant-integrity checks (`drizzle/0001_tenant_integrity_preflight.sql`), and lists rollback limitations (`0000` irreversible; `0002`–`0004` destructive).
+   - If upgrading an existing DB created before `schema_migrations` tracking where `0000` tables already exist cleanly, run `--baseline=0000 --target=staging --confirm-backup-id=<BACKUP_ID>` first.
 3. **Apply Migrations Atomically (`0000`–`0004`):**
-   - Execute `npm run db:migrate:schema -- --apply` (applies `0001`–`0004` sequentially inside transactions under advisory lock `842910384722` and records SHA-256 checksums in `public.schema_migrations`).
+   ```bash
+   # Staging:
+   npm run db:migrate:schema -- --apply --target=staging --confirm-backup-id=<BACKUP_ID>
+   # Production (requires explicit --confirm-production as well):
+   npm run db:migrate:schema -- --apply --target=production --confirm-production --confirm-backup-id=<BACKUP_ID>
+   ```
+   - `--target=staging` automatically refuses execution if `SQL_HOST`, `SQL_DB_NAME`, `APP_URL`, `S3_BUCKET`, or `DEPLOY_ENV` contains production markers.
 4. **Post-Migration Verification:**
+   - Run `npm run db:migrate:schema -- --status --target=staging` to verify clean `applied` parity across `0000`–`0004` and zero blocking issues.
    - Confirm `GET /api/health/ready` returns `200` (`database.ok: true`).
-   - Run `npm run db:migrate:schema -- --status` to verify clean applied parity across `0000`–`0004`.
 
 ---
 
-## 4. Schema Rollback Procedure (`0004` → `0003` → `0002` → `0001`)
+## 4. Schema Rollback Procedure & Limitations (`0004` → `0003` → `0002` → `0001`)
 
-> **Warning:** Rolling back `0004` drops `suppliers.is_active` / `suppliers.archived_at` and `audit_logs_org_created_id_idx`; rolling back `0003` drops `storage_deletion_outbox` pending retry records; rolling back `0002` drops `organization_monthly_usage`, `ai_extraction_reservations`, `ai_token_usage_logs`, and `plan_tier` override columns. **Export or backup first** if customer state must be preserved.
+> **Rollback Limitations & Data-Loss Warnings:**
+> - **`0000` (`0000_illegal_major_mapleleaf`):** **Non-reversible baseline** — no automated rollback script exists; recovery requires snapshot/PITR restore.
+> - **`0004` (`0004_supplier_archival_and_audit_index`):** **Destructive data loss** — drops `suppliers.is_active`, `suppliers.archived_at`, `suppliers_org_active_idx`, and `audit_logs_org_created_id_idx`, discarding supplier archival status.
+> - **`0003` (`0003_storage_deletion_outbox`):** **Destructive data loss** — drops `storage_deletion_outbox` and all pending/failed retry entries.
+> - **`0002` (`0002_usage_quotas_and_tokens`):** **Destructive data loss** — drops `organization_monthly_usage`, `ai_extraction_reservations`, `ai_token_usage_logs`, and `organizations.plan_tier` / override columns.
+> - **`0001` (`0001_tenant_integrity`):** Drops SQL-layer composite tenant FKs and per-org unique supplier indexes (preserves row data, but removes DB-level cross-org enforcement until re-applied).
+> **Export or verify backup BEFORE rolling back `0002`–`0004` if customer state must be preserved.**
 
 1. **Drain / Halt Writes:** Route Cloud Run traffic to a maintenance page or scale down workers so new writes stop during DDL rollback.
-2. **Execute Consolidated Rollback (`db:migrate:schema` or `psql -v ON_ERROR_STOP=1`):**
-   - Preferred consolidated CLI: `npm run db:migrate:schema -- --rollback-to=<0003|0002|0001|0000> --confirm-destructive-rollback`
-   - Or manual `psql` reverse order (`drizzle/0004_supplier_archival_and_audit_index_rollback.sql` → `0003_storage_deletion_outbox_rollback.sql` → `0002_usage_quotas_and_tokens_rollback.sql` → `0001_tenant_integrity_rollback.sql`).
+2. **Execute Consolidated Rollback:**
+   ```bash
+   # Staging example:
+   npm run db:migrate:schema -- --rollback-to=<0003|0002|0001|0000> --confirm-destructive-rollback --target=staging --confirm-backup-id=<BACKUP_ID>
+   ```
+   *(Or via manual `psql -v ON_ERROR_STOP=1` in strict reverse order: `drizzle/0004_supplier_archival_and_audit_index_rollback.sql` → `0003_storage_deletion_outbox_rollback.sql` → `0002_usage_quotas_and_tokens_rollback.sql` → `0001_tenant_integrity_rollback.sql`.)*
 3. **Roll Back Application Revision:** Route `100%` Cloud Run traffic to the matching prior container revision.
 4. **Verify Outcome:** Confirm `/api/health/ready` returns `200` and core login + RFQ reads succeed.
 
@@ -78,6 +99,6 @@ Use PITR only for accidental destructive data loss, corrupted writes, or failed 
 
 ---
 
-## 7. Quarterly Restore Drill (Mandatory Before Public Launch)
+## 7. Staging Restore Drill (Mandatory Before Public Launch / Pilot Cutover)
 
-- Before exiting controlled pilot / opening paid commercial launch, execute at least one timed restore drill into a **disposable clone Cloud SQL instance** (`0000`–`0003` + PITR clone), verify document read integrity against staging S3 versioning, and record actual **RTO** and **RPO** timings in operational logs.
+- Before exiting controlled staging / opening paid commercial launch, execute at least one timed restore drill into a **disposable clone Cloud SQL instance** (`0000`–`0004` + PITR clone), verify document read integrity against staging S3 versioning, and record actual **RTO** and **RPO** timings in operational logs.

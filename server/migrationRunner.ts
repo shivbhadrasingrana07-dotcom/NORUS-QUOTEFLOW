@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  assertTargetEnvironmentGuard,
+  type DeploymentTargetEnv,
+  describeRedactedSqlTarget,
+  type RedactedSqlTargetSummary,
+  TargetSafetyError,
+} from './targetGuard.ts';
 
 export interface MigrationClient {
   query<T extends Record<string, unknown> = Record<string, unknown>>(
@@ -126,6 +133,53 @@ export interface RollbackMigrationsResult {
   rolledBackVersions: string[];
   targetVersion: string;
   status: MigrationStatusReport;
+}
+
+export const MIGRATION_ROLLBACK_LIMITATIONS: Readonly<Record<string, string>> = {
+  '0000':
+    'Irreversible baseline schema: no automated rollback SQL exists. Recovery requires restoring a pre-migration snapshot/PITR clone.',
+  '0001':
+    'Drops SQL-layer composite tenant foreign keys and per-org unique supplier indexes. Does not delete rows, but weakens DB-level cross-tenant enforcement until re-applied.',
+  '0002':
+    'DESTRUCTIVE DATA LOSS: drops organization_monthly_usage, ai_extraction_reservations, ai_token_usage_logs, and organizations.plan_tier override columns. Backup/export before rollback.',
+  '0003':
+    'DESTRUCTIVE DATA LOSS: drops storage_deletion_outbox table and any pending/failed object storage cleanup retry records.',
+  '0004':
+    'DESTRUCTIVE DATA LOSS: drops suppliers.is_active, suppliers.archived_at, suppliers_org_active_idx, and audit_logs_org_created_id_idx, discarding supplier archival flags.',
+};
+
+export interface MigrationDryRunStep {
+  version: string;
+  name: string;
+  effectiveState: MigrationVersionStatus['effectiveState'];
+  plannedAction: 'apply' | 'skip_applied' | 'blocked';
+  checksumSha256: string;
+  upPath: string;
+  hasPreflight: boolean;
+  rollbackSupported: boolean;
+  rollbackPath: string | null;
+  rollbackLimitation: string;
+}
+
+export interface MigrationDryRunPlan {
+  dryRun: true;
+  checkedAt: string;
+  target: RedactedSqlTargetSummary;
+  requestedTarget: DeploymentTargetEnv | null;
+  healthy: boolean;
+  canApply: boolean;
+  pendingVersions: string[];
+  steps: MigrationDryRunStep[];
+  preflightPreview: {
+    executed: boolean;
+    ok: boolean | null;
+    blockingCode?: string;
+    message: string;
+    informationalUnlinkedPriceHistoryRows?: number;
+  };
+  backupPrerequisites: string[];
+  rollbackLimitations: string[];
+  blockingIssues: string[];
 }
 
 const EXPECTED_0000_TABLES = [
@@ -919,6 +973,158 @@ export async function readMigrationsStatus(
   const client = await pool.connect();
   try {
     return await inspectMigrationsStatus(client, options);
+  } finally {
+    client.release();
+  }
+}
+
+export function assertMigrationTargetSafety(params: {
+  operation: 'status' | 'dry-run' | 'apply' | 'baseline' | 'rollback-to';
+  requestedTarget?: DeploymentTargetEnv;
+  confirmBackupId?: string;
+  confirmProduction?: boolean;
+  env?: Record<string, string | undefined>;
+}): RedactedSqlTargetSummary {
+  const mutating =
+    params.operation === 'apply' ||
+    params.operation === 'baseline' ||
+    params.operation === 'rollback-to';
+  try {
+    return assertTargetEnvironmentGuard({
+      operation: `db:migrate:${params.operation}`,
+      mutating,
+      requestedTarget: params.requestedTarget,
+      confirmBackupId: params.confirmBackupId,
+      confirmProduction: params.confirmProduction,
+      requireBackupForRemote: true,
+      env: params.env,
+    });
+  } catch (err) {
+    if (err instanceof TargetSafetyError) {
+      throw new MigrationError(err.code, err.message);
+    }
+    throw err;
+  }
+}
+
+export async function planMigrations(
+  pool: MigrationPool,
+  options: {
+    rootDir?: string;
+    requestedTarget?: DeploymentTargetEnv;
+    env?: Record<string, string | undefined>;
+  } = {}
+): Promise<MigrationDryRunPlan> {
+  const rootDir = options.rootDir ?? process.cwd();
+  const env = options.env ?? process.env;
+  const target = describeRedactedSqlTarget(env);
+  if (options.requestedTarget && target.targetClass !== 'unconfigured') {
+    assertMigrationTargetSafety({
+      operation: 'dry-run',
+      requestedTarget: options.requestedTarget,
+      env,
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    const status = await inspectMigrationsStatus(client, { rootDir });
+    const steps: MigrationDryRunStep[] = MIGRATION_MANIFEST.map((def) => {
+      const st = status.versions.find((v) => v.version === def.version)!;
+      const plannedAction: MigrationDryRunStep['plannedAction'] =
+        st.effectiveState === 'applied'
+          ? 'skip_applied'
+          : st.effectiveState === 'pending' && status.healthy
+            ? 'apply'
+            : 'blocked';
+      return {
+        version: def.version,
+        name: def.name,
+        effectiveState: st.effectiveState,
+        plannedAction,
+        checksumSha256: st.checksumSha256,
+        upPath: def.upPath,
+        hasPreflight: Boolean(def.preflightPath),
+        rollbackSupported: Boolean(def.rollbackPath),
+        rollbackPath: def.rollbackPath ?? null,
+        rollbackLimitation:
+          MIGRATION_ROLLBACK_LIMITATIONS[def.version] ||
+          'No automated rollback documentation registered.',
+      };
+    });
+
+    const st0000 = status.versions.find((v) => v.version === '0000');
+    const st0001 = status.versions.find((v) => v.version === '0001');
+    let preflightPreview: MigrationDryRunPlan['preflightPreview'];
+
+    if (st0001?.effectiveState === 'applied') {
+      preflightPreview = {
+        executed: false,
+        ok: true,
+        message: 'Migration 0001 is already applied; tenant-integrity preflight skipped.',
+      };
+    } else if (
+      st0000 &&
+      (st0000.effectiveState === 'applied' || st0000.structural.classification === 'complete')
+    ) {
+      try {
+        const pre = await run0001TenantIntegrityPreflight(client, rootDir);
+        preflightPreview = {
+          executed: true,
+          ok: true,
+          message: `Read-only 0001 tenant-integrity preflight passed (0 blocking duplicates or cross-org mismatches; informational unlinked price_history rows=${pre.informationalUnlinkedPriceHistoryRows}).`,
+          informationalUnlinkedPriceHistoryRows: pre.informationalUnlinkedPriceHistoryRows,
+        };
+      } catch (err) {
+        if (err instanceof MigrationError) {
+          preflightPreview = {
+            executed: true,
+            ok: false,
+            blockingCode: err.code,
+            message: err.message,
+          };
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      preflightPreview = {
+        executed: false,
+        ok: null,
+        message:
+          '0000 baseline tables are not present yet; 0001 read-only preflight will run automatically during --apply before 0001 DDL executes.',
+      };
+    }
+
+    const pendingVersions = steps
+      .filter((s) => s.plannedAction === 'apply')
+      .map((s) => s.version);
+
+    const blockingIssues = [...status.blockingIssues];
+    if (preflightPreview.ok === false) {
+      blockingIssues.push(preflightPreview.message);
+    }
+
+    return {
+      dryRun: true,
+      checkedAt: new Date().toISOString(),
+      target,
+      requestedTarget: options.requestedTarget ?? null,
+      healthy: status.healthy,
+      canApply: status.healthy && preflightPreview.ok !== false,
+      pendingVersions,
+      steps,
+      preflightPreview,
+      backupPrerequisites: [
+        'Capture and verify an on-demand Cloud SQL backup (gcloud sql backups create --instance=<INSTANCE>) before running --apply or --rollback-to.',
+        'Pass --confirm-backup-id=<BACKUP_ID> alongside --target=staging (or --target=production --confirm-production) for remote/Cloud SQL writes.',
+        'Verify automated daily backups and 7-day PITR are enabled on the target instance.',
+      ],
+      rollbackLimitations: MIGRATION_MANIFEST.map(
+        (m) => `${m.version}: ${MIGRATION_ROLLBACK_LIMITATIONS[m.version]}`
+      ),
+      blockingIssues,
+    };
   } finally {
     client.release();
   }

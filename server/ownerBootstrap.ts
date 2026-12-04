@@ -7,7 +7,13 @@ import {
   organizations,
   users,
 } from '../src/db/schema.ts';
-import { generateSecureToken, sha256Hex } from './security.ts';
+import {
+  generateSecureToken,
+  isPlaceholderSecret,
+  normalizeOptionalEnvValue,
+  redactSensitiveText,
+  sha256Hex,
+} from './security.ts';
 
 export class BootstrapError extends Error {
   statusCode: number;
@@ -90,11 +96,13 @@ export async function bootstrapFirstOwnerDirect(params: {
   db: DrizzleDb;
   organizationId: string;
   userEmail: string;
+  requireVerifiedEmail?: boolean;
 }): Promise<{
   organizationId: string;
   organizationName: string;
   ownerUserId: string;
   ownerEmail: string;
+  emailVerified: boolean;
   membershipId: string;
 }> {
   const email = String(params.userEmail || '').trim().toLowerCase();
@@ -142,6 +150,13 @@ export async function bootstrapFirstOwnerDirect(params: {
       throw new BootstrapError(
         404,
         `No registered user account found for "${email}". Register the founder account first or issue a one-time owner claim token.`
+      );
+    }
+
+    if (params.requireVerifiedEmail && !targetUser.emailVerified) {
+      throw new BootstrapError(
+        403,
+        `User "${email}" has not verified their email address yet. Verify email first or pass --allow-unverified only after out-of-band verification.`
       );
     }
 
@@ -199,6 +214,7 @@ export async function bootstrapFirstOwnerDirect(params: {
       organizationName: org.name,
       ownerUserId: targetUser.id,
       ownerEmail: targetUser.email,
+      emailVerified: Boolean(targetUser.emailVerified),
       membershipId,
     };
   });
@@ -303,4 +319,67 @@ export async function issueFirstOwnerClaimToken(params: {
       rawClaimToken,
     };
   });
+}
+
+export function resolveBootstrapClaimBaseUrl(params: {
+  appUrl?: string;
+  isRemoteTarget: boolean;
+}): string {
+  const cleaned = normalizeOptionalEnvValue(params.appUrl);
+  if (!cleaned || isPlaceholderSecret(cleaned)) {
+    if (params.isRemoteTarget) {
+      throw new BootstrapError(
+        400,
+        'APP_URL must be configured as a valid https:// origin before generating a staging/production owner claim URL.'
+      );
+    }
+    return 'http://localhost:3000';
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new BootstrapError(400, 'APP_URL is malformed; expected valid http(s) URL.');
+  }
+  if (params.isRemoteTarget && parsed.protocol !== 'https:') {
+    throw new BootstrapError(
+      400,
+      `APP_URL (${parsed.origin}) must use https:// for staging or production claim links.`
+    );
+  }
+  return parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, ''));
+}
+
+export function formatOwnerClaimCliOutput(params: {
+  issued: {
+    invitationId: string;
+    organizationId: string;
+    organizationName: string;
+    allowedEmail: string;
+    expiresAt: string;
+    rawClaimToken: string;
+  };
+  baseUrl: string;
+  revealClaimUrl: boolean;
+}) {
+  const { issued, baseUrl, revealClaimUrl } = params;
+  const tok = issued.rawClaimToken;
+  const tokenPreview = tok.length > 10 ? `${tok.slice(0, 4)}...${tok.slice(-4)}` : '[REDACTED]';
+  const fullClaimUrl = `${baseUrl}/?invite=${encodeURIComponent(tok)}`;
+  return {
+    mode: 'issue-token' as const,
+    invitationId: issued.invitationId,
+    organizationId: issued.organizationId,
+    organizationName: issued.organizationName,
+    allowedEmail: issued.allowedEmail,
+    expiresAt: issued.expiresAt,
+    tokenPreview,
+    claimUrlRevealed: revealClaimUrl,
+    claimUrl: revealClaimUrl
+      ? fullClaimUrl
+      : `${baseUrl}/?invite=[REDACTED — rerun with --reveal-claim-url in an interactive operator session]`,
+    securityNotice: redactSensitiveText(
+      'One-time claim token is single-use, email-locked, and stored only as a SHA-256 hash. Never commit or paste the raw claim URL into logs or tickets.'
+    ),
+  };
 }

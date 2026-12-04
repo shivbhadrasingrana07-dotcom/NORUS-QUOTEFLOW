@@ -40,6 +40,8 @@
 | `TEST_DATABASE_URL` / `TEST_SQL_*` | For PG integration tests | *(unset)* | Disposable PostgreSQL target (`TEST_SQL_HOST`, `TEST_SQL_PORT`, `TEST_SQL_DB_NAME`, `TEST_SQL_USER`, `TEST_SQL_PASSWORD`, `TEST_SQL_SSL`, `TEST_SQL_SSL_CA`, `TEST_SQL_SSL_ALLOW_SELF_SIGNED`) used by `tests/_helpers.ts`. Rejects Unix socket/`/cloudsql/` hosts, `cloud_sql_development_database`/`prod`/`production`/`staging`/`postgres`, and live `SQL_HOST`+`SQL_DB_NAME` overlap (except `NODE_ENV=test` local CI loopback `127.0.0.1`/`localhost`/`::1`/`postgres` with `*_test`/`*-test` DB names) |
 | `RUN_LIVE_GEMINI_TESTS` | No | `'false'` | Set `'true'` alongside a valid `GEMINI_API_KEY` to execute live Gemini API smoke tests in `tests/extractionValidation.test.ts` |
 | `DEFAULT_NEW_ORG_PLAN` | No | `'starter'` | Default `plan_tier` assigned to newly registered/created organizations (`starter` \| `professional` \| `business` \| `legacy`). Existing DB rows default `'legacy'` |
+| `DEPLOY_ENV` / `TARGET_ENV` | Recommended (`staging`/`production`) | *(unset)* | Explicit environment label used by `server/targetGuard.ts` and `npm run staging:preflight` to classify target resources and block staging/production mix-ups |
+| `PROD_APP_URL`, `PROD_SQL_HOST`, `PROD_SQL_DB_NAME`, `PROD_S3_BUCKET` | Optional (staging preflight guard) | *(unset)* | Non-secret production resource identifiers optionally supplied during staging cutover preflight so `npm run staging:preflight -- --env=staging` fails immediately on any resource overlap |
 
 ## Key NPM Scripts (`package.json`)
 
@@ -52,10 +54,11 @@
 | `npm run build` | `vite build` | Compiles production frontend bundle into `dist/` |
 | `npm run lint` | `tsc --noEmit` | Runs strict TypeScript typechecking across client, server, and tests |
 | `npm test` | `node scripts/run-tests.mjs` | Runs two-phase unit, demo, and disposable-PG test suite |
-| `npm run db:migrate:schema` | `tsx scripts/apply-pg-migrations.ts` | Consolidated PostgreSQL schema migration CLI (`--status`, `--apply`, `--baseline=<0000..0004>`, `--rollback-to=<0000..0003> --confirm-destructive-rollback`); `server.ts` never auto-migrates DDL on boot |
+| `npm run db:migrate:schema` | `tsx scripts/apply-pg-migrations.ts` | Consolidated PostgreSQL schema migration CLI (`--status`, `--dry-run`, `--apply`, `--baseline=<0000..0004>`, `--rollback-to=<0000..0003> --confirm-destructive-rollback`, `--target=<local\|staging\|production> --confirm-backup-id=<id>`); `server.ts` never auto-migrates DDL on boot |
 | `npm run db:migrate` | `tsx scripts/migrate-json-to-postgres.ts` | Legacy JSON -> PostgreSQL migration CLI (`--dry-run`, `--apply --confirm`) |
-| `npm run org:bootstrap-owner` | `tsx scripts/bootstrap-org-owner.ts` | Inspect (`--inspect`) or safely bootstrap the first owner (`--issue-token` / `--claim-direct`) for an owner-less org |
+| `npm run org:bootstrap-owner` | `tsx scripts/bootstrap-org-owner.ts` | Inspect (`--inspect`) or safely bootstrap the first owner (`--issue-token` / `--claim-direct`) for an owner-less org with `--target=`, `--confirm-org=`, redacted claim URL default (`--reveal-claim-url`), and verified-email default (`--allow-unverified`) |
 | `npm run ops:maintenance` | `tsx scripts/run-maintenance.ts` | Executes advisory-locked bounded-batch cleanup of expired sessions, tokens, invitations, rate buckets, orphan docs, and `.tmp` files |
+| `npm run staging:preflight` | `tsx scripts/staging-preflight.ts` | Offline staging/production readiness preflight (`--env=staging\|production`, `--json`): checks env vars, fail-closed guards, migration manifest checksums, and staging-vs-prod isolation without printing secrets or hitting live services |
 
 ## First-Owner Bootstrap Runbook (`org-kalyani-hydraulics`)
 
@@ -63,26 +66,26 @@
 
 1. Inspect live status:
    ```bash
-   npm run org:bootstrap-owner -- --inspect --org-id=org-kalyani-hydraulics
+   npm run org:bootstrap-owner -- --inspect --org-id=org-kalyani-hydraulics --target=staging
    ```
 2. **Option A — Issue a one-time founder claim token (recommended before registration):**
    ```bash
-   npm run org:bootstrap-owner -- --org-id=org-kalyani-hydraulics --issue-token --email="founder@kalyani-hydraulics.in" --ttl-hours=72
+   npm run org:bootstrap-owner -- --org-id=org-kalyani-hydraulics --issue-token --email="founder@kalyani-hydraulics.in" --ttl-hours=72 --target=staging --confirm-org=org-kalyani-hydraulics --reveal-claim-url
    ```
-   Deliver `/?invite=<rawClaimToken>` securely to the authorized founder; only an account authenticating with that exact email (via password registration or verified Google Sign-In) can claim ownership.
-3. **Option B — Promote an already-registered founder account directly:**
+   By default stdout redacts the raw claim token/URL; `--reveal-claim-url` exposes `https://<APP_URL>/?invite=<rawClaimToken>` only when executed interactively for encrypted out-of-band delivery. Only an account authenticating with that exact email (via password registration or verified Google Sign-In) can claim ownership.
+3. **Option B — Promote an already-registered verified founder account directly:**
    ```bash
-   npm run org:bootstrap-owner -- --org-id=org-kalyani-hydraulics --claim-direct --email="founder@kalyani-hydraulics.in"
+   npm run org:bootstrap-owner -- --org-id=org-kalyani-hydraulics --claim-direct --email="founder@kalyani-hydraulics.in" --target=staging --confirm-org=org-kalyani-hydraulics
    ```
-   Both modes refuse execution (`409`) as soon as at least one active `owner` exists.
+   Direct promotion requires `email_verified = true` unless `--allow-unverified` is explicitly supplied. Both modes refuse execution (`409`) as soon as at least one active `owner` exists.
 
-## Production Infrastructure Cutover Plan (Task 012 — 12 Requirements)
+## Production Infrastructure Cutover Plan (Task 012 & Task 039 Safeguards)
 
 | # | Area | Exact Requirement & Configuration | Safety / Verification Note |
 | :--- | :--- | :--- | :--- |
-| 1 | **Cloud SQL Backup & Recovery** | Enable automated daily backups + **7-day Point-in-Time Recovery (PITR)**; capture an on-demand pre-migration Cloud SQL snapshot (`gcloud sql backups create`) before executing any DDL | Never modify production/staging Cloud SQL directly without a verified recent snapshot |
-| 2 | **`0000`–`0004` Schema Migrations (`apply-pg-migrations.ts`)** | Against backed-up PostgreSQL 15+ Cloud SQL: inspect `npm run db:migrate:schema -- --status` (baseline existing `0000` with `--baseline=0000` if upgrading an unrecorded DB, never auto-migrated by `server.ts`), run `npm run db:migrate:schema -- --apply` (which executes `0001` preflight checks + transactional `0001`–`0004` under advisory lock `842910384722` & SHA-256 `schema_migrations` ledger); keep `--rollback-to=<ver> --confirm-destructive-rollback` ready | Wired into CI `.github/workflows/ci.yml` (`verify` + `prod-csp-pg-e2e`); never executed against managed Cloud SQL |
-| 3 | **Founder Account Bootstrap** | Claim `org-kalyani-hydraulics` (`0` owners) via `npm run org:bootstrap-owner -- --org-id=org-kalyani-hydraulics --issue-token --email="<founder-email>" --ttl-hours=72` (or `--claim-direct`) | Protected by `organizations FOR UPDATE` lock; rejects duplicate owners (`409`) |
+| 1 | **Cloud SQL Backup & Recovery** | Enable automated daily backups + **7-day Point-in-Time Recovery (PITR)**; capture an on-demand pre-migration Cloud SQL snapshot (`gcloud sql backups create`) before executing any DDL | Never modify production/staging Cloud SQL directly without a verified recent snapshot; `db:migrate:schema` enforces `--confirm-backup-id=<id>` on remote targets |
+| 2 | **`0000`–`0004` Schema Migrations (`apply-pg-migrations.ts`)** | Run `npm run db:migrate:schema -- --status --target=staging` and `--dry-run --target=staging` first (plus `--baseline=0000` if upgrading an unrecorded DB; `server.ts` never auto-migrates DDL on boot), then run `npm run db:migrate:schema -- --apply --target=staging --confirm-backup-id=<id>` (executes `0001` preflight checks + transactional `0001`–`0004` under advisory lock `739104285109` & SHA-256 `schema_migrations` ledger); note rollback data-loss limitations documented in `BACKUP_AND_RECOVERY_RUNBOOK.md` | Wired into CI `.github/workflows/ci.yml` (`verify` + `prod-csp-pg-e2e`); never executed against managed Cloud SQL |
+| 3 | **Founder Account Bootstrap** | Claim `org-kalyani-hydraulics` (`0` owners) via `npm run org:bootstrap-owner -- --org-id=org-kalyani-hydraulics --issue-token --email="<founder-email>" --ttl-hours=72 --target=staging --confirm-org=org-kalyani-hydraulics --reveal-claim-url` (or `--claim-direct`) | Protected by `organizations FOR UPDATE` lock, `--confirm-org` guard, HTTPS `APP_URL` guard, and `409` duplicate-owner lock |
 | 4 | **`SESSION_SECRET` & `RATE_LIMIT_HMAC_SECRET`** | Generate two distinct cryptographically random `>= 32`-character secrets (`openssl rand -base64 48`) stored in Secret Manager | Both `getSigningSecret()` and `resolveRateLimitHmacSecret()` fail closed on boot in `NODE_ENV=production` if unset, placeholder/masked, `< 32` chars, or equal to each other |
 | 5 | **Canonical URL, CORS & Cookies** | Set `APP_URL="https://<prod-domain>"`, `ALLOWED_ORIGINS="https://<prod-domain>"`, `COOKIE_SAMESITE="lax"` (for dedicated custom domain; leave unset/`none` only if embedded in HTTPS iframe), and `TRUST_PROXY_HOPS` matching exact proxy hop depth (`1` Cloud Run LB, `2` CDN+LB) | Prevents `Host`-header link construction fallback in `getAppBaseUrl(req)` and ensures accurate `req.ip` / prefix rate limiting |
 | 6 | **Gemini API Configuration** | Store `GEMINI_API_KEY` in Secret Manager (`server/geminiExtractor.ts` only; never `VITE_` prefixed) | Run `RUN_LIVE_GEMINI_TESTS=true` staging smoke check once before opening customer traffic |
@@ -127,20 +130,21 @@
 - [ ] Verify rate-limit `429` spikes vs. auth failures (`authRateLimiter`), Gemini API quota usage/latency, and S3 bucket storage growth.
 - [ ] Confirm `ops:maintenance` (in-process or Cloud Scheduler) completes without `advisory lock` contention and purges expired `sessions` / `rate_limit_buckets` / orphaned `stored_documents` on schedule.
 
-## Current Staging Readiness Snapshot (Task 038 Engineering Closure Audit)
+## Current Staging Readiness Snapshot (Task 039 Cutover Preparation)
 
 | Prerequisite | Status | Observed Evidence |
 | :--- | :--- | :--- |
-| Cloud SQL backup & recovery procedure | `NOT CONFIGURED` / `UNKNOWN / CANNOT VERIFY` | Runbook documented above; live GCP PITR/snapshots not inspectable from sandbox |
-| `0000`–`0004` migration status | `NOT CONFIGURED ON CLOUD SQL` *(Verified in CI Run `#35`)* | Consolidated runner `npm run db:migrate:schema` (`0000`–`0004` apply / rollback / re-apply + `schema_migrations` + `21` tables) passed PG16 CI Run `#35` (`1977956c`); not yet applied to live Cloud SQL |
-| Organization owner bootstrap | `NOT CONFIGURED` | `scripts/bootstrap-org-owner.ts` present; `org-kalyani-hydraulics` awaits founder claim |
+| Staging config & isolation preflight (`npm run staging:preflight`) | `IMPLEMENTED — EXTERNAL ENV UNCONFIGURED` | Tooling implemented in Task 039 (`server/stagingPreflight.ts`, `server/targetGuard.ts`, `scripts/staging-preflight.ts`); container env remains unconfigured (`ConfigGate=BLOCKED`) until external staging secrets/endpoints are mounted |
+| Cloud SQL backup & recovery procedure | `NOT CONFIGURED` / `UNKNOWN / CANNOT VERIFY` | Runbook documented; `db:migrate:schema` enforces `--confirm-backup-id=<id>` on remote targets, while live GCP PITR/snapshots await operator provisioning |
+| `0000`–`0004` migration status | `NOT CONFIGURED ON CLOUD SQL` *(Verified in CI Run `#36`)* | Consolidated runner `npm run db:migrate:schema` (`--status`, `--dry-run`, `--apply`, `--baseline`, `--rollback-to`) passed PG16 CI Run `#36` (`9f5c133d`); not yet applied to live Cloud SQL |
+| Organization owner bootstrap | `NOT CONFIGURED` | Hardened `scripts/bootstrap-org-owner.ts` (`--target=`, `--confirm-org=`, redacted URL default, verified-email default) present; `org-kalyani-hydraulics` awaits founder claim |
 | Private S3/R2 storage | `NOT CONFIGURED` | Local dev/test defaults `local`; `NODE_ENV=production` fails closed unless `STORAGE_PROVIDER=s3` + `S3_*` configured |
 | Resend verified email domain | `NOT CONFIGURED` | Local dev/test uses `DevOutboxEmailProvider`; `NODE_ENV=production` fails closed unless `RESEND_API_KEY` + valid `EMAIL_FROM` configured |
-| Firebase Authorized Domains | `UNKNOWN / CANNOT VERIFY` | `googleAuthConfigured: true` locally; Firebase Console domain list & Identity Toolkit IAM require console verification |
-| `CSP_MODE=enforce` | `NOT CONFIGURED` *(Verified in CI `prod-csp-pg-e2e`)* | Verified end-to-end against PG16 in CI Run `#35`; production Cloud Run env defaults `report-only` until `CSP_MODE=enforce` is set |
-| `ERROR_WEBHOOK_URL` & monitoring | `NOT CONFIGURED` | `ERROR_WEBHOOK_URL` unset; external Cloud Monitoring uptime alerts unverified |
+| Firebase Authorized Domains | `UNKNOWN / CANNOT VERIFY` | `firebase-applet-config.json` valid for `favorable-emblem-zxq1s`; Firebase Console Authorized Domains & Cloud Run Identity Toolkit IAM require console verification |
+| `CSP_MODE=enforce` | `NOT CONFIGURED` *(Verified in CI `prod-csp-pg-e2e`)* | Verified end-to-end against PG16 in CI Run `#36`; staging/prod Cloud Run env defaults `report-only` until `CSP_MODE=enforce` is set |
+| `ERROR_WEBHOOK_URL` & monitoring | `NOT CONFIGURED` | `ERROR_WEBHOOK_URL` unset; external Cloud Monitoring uptime alerts on `/api/health/ready` unverified |
 | Staging Gemini schema validation | `BLOCKED` / `NOT CONFIGURED` | Shell `GEMINI_API_KEY` & `RUN_LIVE_GEMINI_TESTS` unset (`1` live test skipped locally & in CI) |
-| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` *(Code Verified)* | Route implemented (`server.ts:1076`, verified in CI `prod-csp-pg-e2e`); intentionally not probed against live Cloud SQL in sandbox |
+| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` *(Code Verified)* | Route implemented (`server.ts`, verified in CI `prod-csp-pg-e2e`); intentionally not probed against live Cloud SQL in sandbox |
 
 ## Organization Usage Quota Policy (`server/usagePolicy.ts` — Task 017)
 
