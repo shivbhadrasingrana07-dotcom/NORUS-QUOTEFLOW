@@ -13,6 +13,18 @@ import {
   parseSpreadsheetBufferIsolated,
 } from '../server/geminiExtractor.ts';
 import { createInitialWorkspaceState } from '../server/seedData.ts';
+import {
+  DEFAULT_AI_EXTRACTION_TIMEOUT_MS,
+  DEFAULT_AI_MAX_TEXT_CHARS,
+  MAX_AI_EXTRACTION_TIMEOUT_MS,
+  MIN_AI_EXTRACTION_TIMEOUT_MS,
+  MIN_AI_MAX_TEXT_CHARS,
+  evaluateTokenBudget,
+  isAiExtractionEnabled,
+  resolveAiExtractionTimeoutMs,
+  resolveAiMaxTextChars,
+  resolveMonthlyTokenBudget,
+} from '../server/usagePolicy.ts';
 
 test('colIndexToLetter handles single and multi-letter Excel columns accurately', () => {
   assert.equal(colIndexToLetter(0), 'A');
@@ -699,3 +711,42 @@ test('Task 013: handles multi-sheet, date/boolean/blank/empty workbooks, blocks 
     (err: unknown) => err instanceof ExtractionServiceError && err.statusCode === 422
   );
 });
+
+test('AI operational cost safeguards parse bounded timeout, max text length, kill-switch, and monthly token budget safely', () => {
+  assert.equal(isAiExtractionEnabled({}), true);
+  assert.equal(isAiExtractionEnabled({ AI_EXTRACTION_ENABLED: 'true' }), true);
+  assert.equal(isAiExtractionEnabled({ AI_EXTRACTION_ENABLED: 'false' }), false);
+  assert.equal(isAiExtractionEnabled({ AI_EXTRACTION_ENABLED: '0' }), false);
+  assert.equal(isAiExtractionEnabled({ AI_EXTRACTION_ENABLED: 'off' }), false);
+
+  assert.equal(resolveAiMaxTextChars({}), DEFAULT_AI_MAX_TEXT_CHARS);
+  assert.equal(resolveAiMaxTextChars({ AI_MAX_TEXT_CHARS: '50' }), MIN_AI_MAX_TEXT_CHARS);
+  assert.equal(resolveAiMaxTextChars({ AI_MAX_TEXT_CHARS: '60000' }), 60000);
+  assert.equal(resolveAiMaxTextChars({ AI_MAX_TEXT_CHARS: 'not-a-number' }), DEFAULT_AI_MAX_TEXT_CHARS);
+
+  assert.equal(resolveAiExtractionTimeoutMs({}), DEFAULT_AI_EXTRACTION_TIMEOUT_MS);
+  assert.equal(resolveAiExtractionTimeoutMs({ AI_EXTRACTION_TIMEOUT_MS: '100' }), MIN_AI_EXTRACTION_TIMEOUT_MS);
+  assert.equal(
+    resolveAiExtractionTimeoutMs({ AI_EXTRACTION_TIMEOUT_MS: '9999999' }),
+    MAX_AI_EXTRACTION_TIMEOUT_MS
+  );
+  assert.equal(resolveAiExtractionTimeoutMs({ AI_EXTRACTION_TIMEOUT_MS: '30000' }), 30000);
+
+  assert.equal(resolveMonthlyTokenBudget({}), null);
+  assert.equal(resolveMonthlyTokenBudget({ AI_MONTHLY_TOKEN_BUDGET: '0' }), null);
+  assert.equal(resolveMonthlyTokenBudget({ AI_MONTHLY_TOKEN_BUDGET: '250000' }), 250000);
+
+  assert.deepEqual(evaluateTokenBudget({ monthlyTokenBudget: null, usedTokens: 999999 }), {
+    allowed: true,
+    remainingTokens: null,
+  });
+  assert.deepEqual(evaluateTokenBudget({ monthlyTokenBudget: 1000, usedTokens: 999 }), {
+    allowed: true,
+    remainingTokens: 1,
+  });
+  assert.deepEqual(evaluateTokenBudget({ monthlyTokenBudget: 1000, usedTokens: 1000 }), {
+    allowed: false,
+    remainingTokens: 0,
+  });
+});
+

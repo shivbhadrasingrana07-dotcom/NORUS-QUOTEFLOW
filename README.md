@@ -177,7 +177,7 @@ npm run build            # Production Vite bundle build
 - **Static Reference FX Defaults:** Non-RFQ currency conversion defaults to editable reference rates (`exchangeRateToRfq`) rather than a live FX API feed.
 - **In-App Usage Meters & Unvalidated Tier Hypotheses:** Monthly AI extraction and storage caps (`0002_usage_quotas_and_tokens.sql`) are enforced server-side (`429`) and surfaced in-app (`GET /api/organization/usage` via `UsageQuotaPanel`, `DashboardView`, and `RfqWorkspace`), while online checkout/seat-cap billing and live Gemini token calibration (`costVerified: false`) remain pending staging/pilot execution.
 - **No Active Self-Serve Billing & Unvalidated Pricing:** Online payment/checkout is inactive. All pricing figures on `/pricing` (`₹2,999`, `₹7,999`, `₹18,999` and USD estimates) are unvalidated early-access hypotheses pending live pilot cost calibration (`tokenCostVerified: false`).
-- **Managed Cloud SQL Cutover Pending Verification:** While CI Run `#42` (`be525241`) verifies `0000`–`0004` on ephemeral PostgreSQL 16, managed Cloud SQL rollout requires running `npm run db:migrate:schema` (`docs/STAGING_READINESS_CHECKLIST.md`).
+- **Managed Cloud SQL Cutover Pending Verification:** While CI Run `#43` (`deb4ee54`) verifies `0000`–`0004` on ephemeral PostgreSQL 16, managed Cloud SQL rollout requires running `npm run db:migrate:schema` (`docs/STAGING_READINESS_CHECKLIST.md`, `docs/STAGING_DEPLOYMENT_GUIDE.md`).
 
 ---
 
@@ -200,8 +200,10 @@ npm run build            # Production Vite bundle build
   - [Project Status](docs/PROJECT_STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Database Schema](docs/DATABASE_SCHEMA.md) · [API Docs](docs/API_DOCUMENTATION.md)
   - [Configuration Reference](docs/CONFIGURATION.md) · [Testing Guide](docs/TESTING.md) · [Security Posture](docs/SECURITY.md) · [Changelog](docs/CHANGELOG.md)
   - [Production Config Runbook](docs/PRODUCTION_CONFIGURATION_RUNBOOK.md) · [Staging Readiness](docs/STAGING_READINESS_CHECKLIST.md) · [Backup & Recovery](docs/BACKUP_AND_RECOVERY_RUNBOOK.md) · [Incident Response](docs/INCIDENT_RESPONSE_RUNBOOK.md)
+  - [Production Readiness Audit](docs/PRODUCTION_READINESS_AUDIT.md) · [Deployment Architecture](docs/DEPLOYMENT_ARCHITECTURE.md) · [Staging Guide](docs/STAGING_DEPLOYMENT_GUIDE.md) · [Production Guide](docs/PRODUCTION_DEPLOYMENT_GUIDE.md)
+  - [Environment Variables](docs/ENVIRONMENT_VARIABLES.md) · [DB Backup & Recovery](docs/DATABASE_BACKUP_AND_RECOVERY.md) · [Security Release Audit](docs/SECURITY_RELEASE_AUDIT.md) · [Rollback Plan](docs/ROLLBACK_PLAN.md)
 - **Commercial, Pilot & Distribution Docs:**
   - [Commercial Website](docs/COMMERCIAL_WEBSITE.md) · [Trust & Legal Review](docs/TRUST_AND_LEGAL_REVIEW.md) · [Business Governance](docs/BUSINESS_GOVERNANCE_CHECKLIST.md)
   - [Customer Pilot Runbook](docs/CUSTOMER_PILOT_RUNBOOK.md) · [Ideal Customer Profile](docs/IDEAL_CUSTOMER_PROFILE.md) · [Design Partner Program](docs/DESIGN_PARTNER_PROGRAM.md)
   - [YouTube Demo Package](docs/YOUTUBE_DEMO_PACKAGE.md) · [Marketplace Listing Package](docs/MARKETPLACE_LISTING_PACKAGE.md) · [Product Hunt Launch Package](docs/PRODUCT_HUNT_LAUNCH_PACKAGE.md) · [Directory Submission Package](docs/SOFTWARE_DIRECTORY_SUBMISSION_PACKAGE.md)
-  - [Task 032 Executive Report](docs/TASK_032_EXECUTIVE_REPORT.md) · [Task 032 Next Task](docs/TASK_032_NEXT_TASK.md)
+  - [Final Release Gate Report](docs/FINAL_RELEASE_GATE_REPORT.md) · [Final Publishing Checklist](docs/FINAL_PUBLISHING_CHECKLIST.md)

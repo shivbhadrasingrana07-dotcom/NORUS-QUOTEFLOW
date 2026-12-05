@@ -32,7 +32,9 @@ import {
   type ParsedSpreadsheetResult,
 } from './server/geminiExtractor.ts';
 import {
+  isAiExtractionEnabled,
   QuotaExceededError,
+  resolveAiMaxTextChars,
   validateOptionalIdempotencyKey,
 } from './server/usagePolicy.ts';
 import { runScheduledMaintenance } from './server/maintenance.ts';
@@ -1511,6 +1513,13 @@ export async function createApp(options: AppOptions = {}) {
           });
         }
 
+        const maxTextChars = resolveAiMaxTextChars();
+        if (rawEmailText.length > maxTextChars) {
+          return res.status(413).json({
+            error: `Pasted quote text exceeds the ${maxTextChars.toLocaleString('en-US')}-character limit. Upload the document as a file instead.`,
+          });
+        }
+
         let safeName = `Demo_Email_Quote_${Date.now().toString().slice(-4)}.txt`;
         let safeMime = 'text/plain';
         if (file) {
@@ -2665,6 +2674,13 @@ export async function createApp(options: AppOptions = {}) {
       let activeOrgIdForRollback: string | null = null;
       let observedTokenUsageForRollback: AiTokenUsageTelemetry | null = null;
       try {
+        if (!isAiExtractionEnabled()) {
+          return res.status(503).json({
+            error:
+              'AI quotation extraction is temporarily disabled by an operator safeguard (AI_EXTRACTION_ENABLED=false).',
+          });
+        }
+
         const org = req.auth!.activeOrganization!;
         activeOrgIdForRollback = org.id;
         const supplierId = req.body?.supplierId;
@@ -2681,12 +2697,6 @@ export async function createApp(options: AppOptions = {}) {
           return res.status(400).json({ error: idempotencyCheck.error });
         }
 
-        const { rfq, settings, supplierName } = await store.getExtractionContext({
-          organizationId: org.id,
-          rfqId: req.params.rfqId,
-          supplierId: supplierId.trim(),
-        });
-
         const rawEmailText =
           typeof req.body?.rawEmailText === 'string' ? req.body.rawEmailText.trim() : '';
         const file = req.file;
@@ -2696,6 +2706,19 @@ export async function createApp(options: AppOptions = {}) {
             error: 'Upload a quotation file (PDF, Excel, CSV, Image) or paste email text.',
           });
         }
+
+        const maxTextChars = resolveAiMaxTextChars();
+        if (rawEmailText.length > maxTextChars) {
+          return res.status(413).json({
+            error: `Pasted quote text exceeds the ${maxTextChars.toLocaleString('en-US')}-character limit. Upload the document as a PDF, Excel, CSV, or image file instead.`,
+          });
+        }
+
+        const { rfq, settings, supplierName } = await store.getExtractionContext({
+          organizationId: org.id,
+          rfqId: req.params.rfqId,
+          supplierId: supplierId.trim(),
+        });
 
         let safeName = `Email_Quote_${Date.now().toString().slice(-4)}.txt`;
         let safeMime = 'text/plain';

@@ -12,6 +12,7 @@ import {
 } from '../src/types.ts';
 import { recomputeQuotation } from './normalization.ts';
 import { isPlaceholderSecret, redactSensitiveText, stripSurroundingQuotes } from './security.ts';
+import { resolveAiExtractionTimeoutMs } from './usagePolicy.ts';
 import {
   colIndexToLetter,
   MAX_SPREADSHEET_BYTES,
@@ -715,7 +716,7 @@ export async function extractQuotationWithTelemetry(
     preParsedSpreadsheet,
     skipInlineDataUrl = false,
     generateContentOverride,
-    timeoutMs = 45000,
+    timeoutMs = resolveAiExtractionTimeoutMs(),
   } = input;
 
   const isSpreadsheet =

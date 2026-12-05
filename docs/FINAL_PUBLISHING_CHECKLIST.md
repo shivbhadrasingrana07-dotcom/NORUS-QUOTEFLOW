@@ -1,16 +1,16 @@
 # NORUS QUOTEFLOW — Final Pre-Publish & Operator Release Checklist
 
 **Scope:** Exact sequential external actions covering all 12 external blocker domains required from the authorized technical owner and legal adult (`18+`) signatory before onboarding pilot customers or publishing to commercial directories.  
-**Precondition:** Remote `main` at `be52524191690aeb55a352cac99fe3ff059d6bcf` (`CODE_READY` `100%` / `CI_VERIFIED` on Run `#42`) + local `bun.lock` (`dompurify@3.5.1`, `websocket-driver@0.8.3`, runtime `tsx`), `tests/task041HardeningAndA11y.test.ts`, `README.md`, `walkthrough.md`, and synchronized `docs/*.md`.  
+**Precondition:** Remote `main` at `deb4ee5499946985378a6252766b7aa18af27da3` (`CODE_READY` `100%` / `CI_VERIFIED` on Run `#43`) + local AI operational safeguards (`server.ts`, `server/usagePolicy.ts`, `server/pgStore.ts`, `server/geminiExtractor.ts`, `.env.example`), regression tests (`tests/extractionValidation.test.ts`, `tests/usageQuotas.test.ts`), `8` new deployment/audit/recovery guides, `README.md`, and synchronized `docs/*.md`.  
 **Strict Guardrails:** Do **NOT** skip staging verification, bypass adult (`18+`) legal governance, activate self-serve billing without counsel/MoR verification, or submit to lifetime-deal platforms (`AppSumo`).
 
 ---
 
 ## Stage 1 — Git Synchronization & Closure CI Confirmation
 
-- [ ] Clone `https://github.com/shivbhadrasingrana07-dotcom/NORUS-QUOTEFLOW` cleanly and copy updated `bun.lock`, `tests/task041HardeningAndA11y.test.ts`, `README.md`, `walkthrough.md`, and `docs/*.md` from this workspace.
+- [ ] Clone `https://github.com/shivbhadrasingrana07-dotcom/NORUS-QUOTEFLOW` cleanly and copy all modified and new files from this workspace.
 - [ ] Inspect `git status` and `git diff --cached` to confirm zero `.env`, database files, build artifacts (`dist/`), or secret tokens are staged.
-- [ ] Commit and push lockfile/test/documentation closure commit to `main`.
+- [ ] Commit and push the production-readiness closure commit to `main`.
 - [ ] Verify the resulting GitHub Actions workflow run passes `verify`, `browser-e2e`, and `prod-csp-pg-e2e` cleanly (`100%` green).
 
 ---

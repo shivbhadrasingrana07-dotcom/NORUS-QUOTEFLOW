@@ -3,6 +3,7 @@ import type {
   OrganizationPlanTier,
   OrganizationUsageSummary,
 } from '../src/types.ts';
+import { normalizeOptionalEnvValue } from './security.ts';
 
 export const VALID_PLAN_TIERS = new Set<OrganizationPlanTier>([
   'legacy',
@@ -13,6 +14,12 @@ export const VALID_PLAN_TIERS = new Set<OrganizationPlanTier>([
 
 export const GIBIBYTE = 1024 * 1024 * 1024;
 export const DEFAULT_RESERVATION_TTL_MS = 10 * 60 * 1000;
+export const DEFAULT_AI_MAX_TEXT_CHARS = 120_000;
+export const MIN_AI_MAX_TEXT_CHARS = 1_000;
+export const MAX_AI_MAX_TEXT_CHARS = 1_000_000;
+export const DEFAULT_AI_EXTRACTION_TIMEOUT_MS = 45_000;
+export const MIN_AI_EXTRACTION_TIMEOUT_MS = 5_000;
+export const MAX_AI_EXTRACTION_TIMEOUT_MS = 120_000;
 
 export interface PlanPolicyDefinition {
   tier: OrganizationPlanTier;
@@ -65,7 +72,8 @@ export const PLAN_POLICIES: Record<OrganizationPlanTier, PlanPolicyDefinition> =
 
 export type QuotaErrorCode =
   | 'MONTHLY_EXTRACTION_QUOTA_EXCEEDED'
-  | 'STORAGE_QUOTA_EXCEEDED';
+  | 'STORAGE_QUOTA_EXCEEDED'
+  | 'MONTHLY_TOKEN_BUDGET_EXCEEDED';
 
 export interface QuotaErrorDetails {
   code: QuotaErrorCode;
@@ -265,6 +273,69 @@ export function evaluateStorageQuota(params: {
   };
 }
 
+export function isAiExtractionEnabled(
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  const normalized = normalizeOptionalEnvValue(env.AI_EXTRACTION_ENABLED).toLowerCase();
+  if (!normalized) return true;
+  if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') {
+    return false;
+  }
+  return true;
+}
+
+export function resolveAiMaxTextChars(
+  env: Record<string, string | undefined> = process.env
+): number {
+  const normalized = normalizeOptionalEnvValue(env.AI_MAX_TEXT_CHARS);
+  if (!normalized) return DEFAULT_AI_MAX_TEXT_CHARS;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_AI_MAX_TEXT_CHARS;
+  return Math.min(MAX_AI_MAX_TEXT_CHARS, Math.max(MIN_AI_MAX_TEXT_CHARS, Math.floor(parsed)));
+}
+
+export function resolveAiExtractionTimeoutMs(
+  env: Record<string, string | undefined> = process.env
+): number {
+  const normalized = normalizeOptionalEnvValue(env.AI_EXTRACTION_TIMEOUT_MS);
+  if (!normalized) return DEFAULT_AI_EXTRACTION_TIMEOUT_MS;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_AI_EXTRACTION_TIMEOUT_MS;
+  return Math.min(
+    MAX_AI_EXTRACTION_TIMEOUT_MS,
+    Math.max(MIN_AI_EXTRACTION_TIMEOUT_MS, Math.floor(parsed))
+  );
+}
+
+export function resolveMonthlyTokenBudget(
+  env: Record<string, string | undefined> = process.env
+): number | null {
+  const normalized = normalizeOptionalEnvValue(env.AI_MONTHLY_TOKEN_BUDGET);
+  if (!normalized) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return null;
+  return Math.floor(parsed);
+}
+
+export function evaluateTokenBudget(params: {
+  monthlyTokenBudget: number | null;
+  usedTokens: number;
+}): {
+  allowed: boolean;
+  remainingTokens: number | null;
+} {
+  if (params.monthlyTokenBudget === null) {
+    return { allowed: true, remainingTokens: null };
+  }
+  const limit = Math.max(0, Math.floor(params.monthlyTokenBudget));
+  const used = Math.max(0, Math.floor(params.usedTokens));
+  const remainingTokens = Math.max(0, limit - used);
+  return {
+    allowed: used < limit,
+    remainingTokens,
+  };
+}
+
 export function formatBytesCompact(bytes: number): string {
   if (bytes >= GIBIBYTE) return `${(bytes / GIBIBYTE).toFixed(2)} GB`;
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
@@ -373,6 +444,7 @@ export class InMemoryUsageQuotaCoordinator {
     idempotencyKey?: string | null;
     now?: Date;
     ttlMs?: number;
+    monthlyTokenBudget?: number | null;
   }):
     | { kind: 'reserved'; reservationId: string; periodMonth: string }
     | { kind: 'idempotent_hit'; quotationId: string }
@@ -478,6 +550,32 @@ export class InMemoryUsageQuotaCoordinator {
           reserved: activeReservedBytes,
           remaining: storageEval.remainingBytes ?? 0,
           requestedBytes: params.reservedBytes,
+        }
+      );
+    }
+
+    const monthlyTokenBudget =
+      params.monthlyTokenBudget !== undefined
+        ? params.monthlyTokenBudget
+        : resolveMonthlyTokenBudget(process.env);
+    const tokenEval = evaluateTokenBudget({
+      monthlyTokenBudget,
+      usedTokens: monthlyRow.totalTokens,
+    });
+    if (!tokenEval.allowed && monthlyTokenBudget !== null) {
+      throw new QuotaExceededError(
+        `Monthly AI token budget (${monthlyTokenBudget.toLocaleString('en-US')} tokens for ${periodMonth} UTC) reached. Resets on ${resetAtIso}.`,
+        {
+          code: 'MONTHLY_TOKEN_BUDGET_EXCEEDED',
+          organizationId: org.id,
+          planTier: policy.tier,
+          isUnvalidatedHypothesis: policy.isUnvalidatedHypothesis,
+          periodMonth,
+          resetAt: resetAtIso,
+          limit: monthlyTokenBudget,
+          used: monthlyRow.totalTokens,
+          reserved: 0,
+          remaining: tokenEval.remainingTokens ?? 0,
         }
       );
     }

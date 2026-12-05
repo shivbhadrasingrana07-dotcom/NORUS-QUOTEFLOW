@@ -18,6 +18,10 @@
 | `SESSION_SECRET` | **Yes in prod** | Dev ephemeral key | **>= 32-char** HMAC/token secret (`server/security.ts` fails closed in production if missing or `< 32` chars) |
 | `RATE_LIMIT_HMAC_SECRET` | **Yes in prod** | Dev ephemeral key | **>= 32-char**, non-placeholder HMAC key distinct from `SESSION_SECRET` (`resolveRateLimitHmacSecret()` fails closed in production). Keys `auth:ip-email:*` and `auth:email:*` rate-limit buckets; rotating temporarily clears active 15m buckets without schema migration |
 | `GEMINI_API_KEY` | For live AI extraction | *(unset)* | Server-side API key for `@google/genai` (`gemini-4-hydrogen`). Never prefix with `VITE_` |
+| `AI_EXTRACTION_ENABLED` | No | `"true"` | Immediate extraction kill-switch (`"false"`/`"0"`/`"off"` returns HTTP `503` before quota reservation or Gemini calls without modifying `GEMINI_API_KEY` readiness checks) |
+| `AI_MAX_TEXT_CHARS` | No | `"120000"` | Bounded cap (`1000`–`1000000`) on pasted `rawEmailText` characters enforced with HTTP `413` before quota reservation |
+| `AI_EXTRACTION_TIMEOUT_MS` | No | `"45000"` | Bounded Gemini request timeout (`5000`–`120000` ms) in `extractQuotationWithTelemetry()` |
+| `AI_MONTHLY_TOKEN_BUDGET` | No | *(unset)* | Optional positive integer UTC-month total token limit per organization (`MONTHLY_TOKEN_BUDGET_EXCEEDED`, HTTP `429`) |
 | `STORAGE_PROVIDER` | **Yes (`s3` in prod)** | `local` (dev/test only) | `'local'` (private filesystem `data/private-storage/`, dev/test only) or `'s3'` (AWS SigV4 object storage; **mandatory & fail-closed in `NODE_ENV=production`**) |
 | `LOCAL_STORAGE_DIR` | No | `data/private-storage` | Private local object storage directory when `STORAGE_PROVIDER=local` |
 | `S3_ENDPOINT` | If `STORAGE_PROVIDER=s3` | *(unset)* | S3 / Cloudflare R2 / MinIO endpoint URL |
@@ -140,15 +144,15 @@
 | :--- | :--- | :--- |
 | Staging config & isolation preflight (`npm run staging:preflight`) | `IMPLEMENTED — EXTERNAL ENV UNCONFIGURED` | Tooling verified (`server/stagingPreflight.ts`, `server/targetGuard.ts`, `scripts/staging-preflight.ts`); container env reports `6` FAIL (`NODE_ENV`, `SESSION_SECRET`, `RATE_LIMIT_HMAC_SECRET`, `STORAGE_PROVIDER=s3`, `RESEND_API_KEY`, `GEMINI_API_KEY`) until external staging secrets/endpoints are mounted (`RELEASE_BLOCKED`) |
 | Cloud SQL backup & recovery procedure | `NOT CONFIGURED` / `UNKNOWN / CANNOT VERIFY` | Runbook documented; `db:migrate:schema` enforces `--confirm-backup-id=<id>` on remote targets, while live GCP PITR/snapshots await operator provisioning |
-| `0000`–`0004` migration status | `NOT CONFIGURED ON CLOUD SQL` *(Verified in CI Run `#42`)* | Consolidated runner `npm run db:migrate:schema` (`--status`, `--dry-run`, `--apply`, `--baseline`, `--rollback-to`) passed PG16 CI Run `#42` (`be525241`); not yet applied to live Cloud SQL |
+| `0000`–`0004` migration status | `NOT CONFIGURED ON CLOUD SQL` *(Verified in CI Run `#43`)* | Consolidated runner `npm run db:migrate:schema` (`--status`, `--dry-run`, `--apply`, `--baseline`, `--rollback-to`) passed PG16 CI Run `#43` (`deb4ee54`); not yet applied to live Cloud SQL |
 | Organization owner bootstrap | `NOT CONFIGURED` | Hardened `scripts/bootstrap-org-owner.ts` (`--target=`, `--confirm-org=`, redacted URL default, verified-email default) present; `org-kalyani-hydraulics` awaits founder claim |
 | Private S3/R2 storage | `NOT CONFIGURED` | Local dev/test defaults `local`; `NODE_ENV=production` fails closed unless `STORAGE_PROVIDER=s3` + `S3_*` configured |
 | Resend verified email domain | `NOT CONFIGURED` | Local dev/test uses `DevOutboxEmailProvider`; `NODE_ENV=production` fails closed unless `RESEND_API_KEY` + valid `EMAIL_FROM` configured |
 | Firebase Authorized Domains | `UNKNOWN / CANNOT VERIFY` | `firebase-applet-config.json` valid for `favorable-emblem-zxq1s`; Firebase Console Authorized Domains & Cloud Run Identity Toolkit IAM require console verification |
-| `CSP_MODE=enforce` | `NOT CONFIGURED` *(Verified in CI `prod-csp-pg-e2e` Run `#42`)* | Verified end-to-end against PG16 in CI Run `#42` (`be525241`); staging/prod Cloud Run env defaults `report-only` until `CSP_MODE=enforce` is set |
+| `CSP_MODE=enforce` | `NOT CONFIGURED` *(Verified in CI `prod-csp-pg-e2e` Run `#43`)* | Verified end-to-end against PG16 in CI Run `#43` (`deb4ee54`); staging/prod Cloud Run env defaults `report-only` until `CSP_MODE=enforce` is set |
 | `ERROR_WEBHOOK_URL` & monitoring | `NOT CONFIGURED` | `ERROR_WEBHOOK_URL` unset; external Cloud Monitoring uptime alerts on `/api/health/ready` unverified |
 | Staging Gemini schema validation | `BLOCKED` / `NOT CONFIGURED` | Shell `GEMINI_API_KEY` & `RUN_LIVE_GEMINI_TESTS` unset (`1` live test skipped locally & in CI; `costVerified: false`) |
-| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` *(Code + CI Verified)* | Route implemented (`server.ts`, verified in CI `prod-csp-pg-e2e` Run `#42` & unit suite); intentionally not probed against live Cloud SQL in sandbox |
+| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` *(Code + CI Verified)* | Route implemented (`server.ts`, verified in CI `prod-csp-pg-e2e` Run `#43` & unit suite); intentionally not probed against live Cloud SQL in sandbox |
 
 ## Organization Usage Quota Policy (`server/usagePolicy.ts` — Task 017)
 

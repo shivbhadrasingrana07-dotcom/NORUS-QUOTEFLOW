@@ -7,7 +7,7 @@
 
 ## 1. Prerequisites
 
-- **Target branch:** Latest verified commit pushed to GitHub (`main`) with GitHub Actions `.github/workflows/ci.yml` passing all three jobs: `verify` (PostgreSQL 16 migrations + rollbacks + `npm run lint` + `npm test` + `npm run build`), `prod-csp-pg-e2e` (fresh PG16 + `NODE_ENV=production` + `CSP_MODE=enforce` Chromium smoke), and `browser-e2e`. *(Verified remote baseline: commit `688ad11362a5ed5ee12e66ec0182b044766a6b11`, CI Run `#38`; push local Task 041 updates first. Evidence tracker: `docs/TASK_046_STAGING_VERIFICATION.md`.)*
+- **Target branch:** Latest verified commit pushed to GitHub (`main`) with GitHub Actions `.github/workflows/ci.yml` passing all three jobs: `verify` (PostgreSQL 16 migrations + rollbacks + `npm run lint` + `npm test` + `npm run build`), `prod-csp-pg-e2e` (fresh PG16 + `NODE_ENV=production` + `CSP_MODE=enforce` Chromium smoke), and `browser-e2e`. *(Verified remote baseline: commit `deb4ee5499946985378a6252766b7aa18af27da3`, CI Run `#43`; sync local production-readiness updates first. Companion guide: `docs/STAGING_DEPLOYMENT_GUIDE.md`; evidence tracker: `docs/TASK_046_STAGING_VERIFICATION.md`.)*
 - **GCP / Cloud Resources:** Provisioned staging Cloud Run service, Cloud SQL PostgreSQL **15+** instance (`postgres:16` recommended to match CI), Google Secret Manager access, private S3/Cloudflare R2 bucket, Resend account with verified DNS domain, and Firebase project `favorable-emblem-zxq1s` console access.
 - **Explicit Pre-Change Authorization:** Confirm maintenance/change approval from the technical owner before touching any staging database or IAM binding.
 

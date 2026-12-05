@@ -1027,6 +1027,195 @@ test('Task 019A route unit: missing or placeholder GEMINI_API_KEY returns 503 an
   }
 });
 
+test('AI kill-switch (503), text size cap (413), and monthly token budget (429) fail closed before quota/Gemini', async () => {
+  // 1. InMemoryUsageQuotaCoordinator token budget check + UTC rollover
+  const coord = new InMemoryUsageQuotaCoordinator();
+  coord.registerOrganization({ id: 'org-tok', planTier: 'business' });
+  const novDate = new Date('2026-11-15T12:00:00.000Z');
+  const decDate = new Date('2026-12-01T00:05:00.000Z');
+
+  const r1 = coord.reserve({
+    organizationId: 'org-tok',
+    rfqId: 'rfq-1',
+    supplierId: 'sup-1',
+    reservedBytes: 100,
+    now: novDate,
+    monthlyTokenBudget: 500,
+  });
+  assert.equal(r1.kind, 'reserved');
+  if (r1.kind === 'reserved') {
+    coord.commit({
+      reservationId: r1.reservationId,
+      quotationId: 'q-tok-1',
+      tokenUsage: {
+        model: 'gemini-4-hydrogen',
+        usageAvailable: true,
+        promptTokenCount: 400,
+        candidatesTokenCount: 150,
+        totalTokenCount: 550,
+        thoughtsTokenCount: 0,
+      },
+      now: novDate,
+    });
+  }
+
+  assert.throws(
+    () =>
+      coord.reserve({
+        organizationId: 'org-tok',
+        rfqId: 'rfq-1',
+        supplierId: 'sup-1',
+        reservedBytes: 100,
+        now: novDate,
+        monthlyTokenBudget: 500,
+      }),
+    (err: unknown) =>
+      err instanceof QuotaExceededError &&
+      err.statusCode === 429 &&
+      err.code === 'MONTHLY_TOKEN_BUDGET_EXCEEDED'
+  );
+
+  // Next UTC month resets token counter cleanly
+  const rDec = coord.reserve({
+    organizationId: 'org-tok',
+    rfqId: 'rfq-1',
+    supplierId: 'sup-1',
+    reservedBytes: 100,
+    now: decDate,
+    monthlyTokenBudget: 500,
+  });
+  assert.equal(rDec.kind, 'reserved');
+
+  // 2. HTTP route rejects kill-switch (503) and oversized pasted text (413) BEFORE reserving quota or invoking Gemini
+  const ws = createInitialWorkspaceState();
+  const rfq = ws.rfqs[0];
+  const supplier = ws.suppliers[0];
+
+  let reserveCalls = 0;
+  let geminiCalls = 0;
+
+  const mockStorage: ObjectStorageProvider = {
+    mode: 'local',
+    async putObject() {},
+    async getObject() {
+      return { buffer: Buffer.alloc(0), contentType: 'application/octet-stream' };
+    },
+    async deleteObject() {},
+    async createSignedDownloadUrl() {
+      return { url: '/signed', expiresAt: new Date().toISOString() };
+    },
+    async checkReadiness() {
+      return { ok: true };
+    },
+  };
+
+  const spyStore = {
+    async getSessionContext(token: string) {
+      if (token !== 'unit-session-token') return null;
+      return {
+        sessionId: 'sess-unit-safeguards',
+        csrfToken: 'unit-csrf-token',
+        user: {
+          id: 'user-unit',
+          email: 'buyer@example.com',
+          fullName: 'Unit Buyer',
+          title: 'Buyer',
+          emailVerified: true,
+          hasPassword: true,
+          hasGoogleLinked: false,
+        },
+        activeOrganization: {
+          id: 'org-unit',
+          slug: 'org-unit',
+          name: 'Unit Org',
+          countryCode: 'IN',
+          defaultCurrency: 'INR' as const,
+          taxRegime: 'INDIA_GST' as const,
+          defaultTaxCreditable: true,
+          role: 'buyer' as const,
+          planTier: 'starter' as const,
+        },
+        organizations: [],
+      };
+    },
+    async getExtractionContext() {
+      return { rfq, settings: ws.settings, supplierName: supplier.name };
+    },
+    async reserveExtractionAndStorageQuota() {
+      reserveCalls += 1;
+      return { kind: 'reserved' as const, reservationId: `res-guard-${reserveCalls}`, periodMonth: '2026-11' };
+    },
+    async saveExtractedQuotation() {
+      throw new Error('Must not save when rejected by pre-reservation safeguards');
+    },
+    async releaseExtractionReservation() {},
+  } as unknown as PgDataStore;
+
+  const app = await createApp({
+    enableVite: false,
+    demoMode: false,
+    db: {} as never,
+    rateLimitStore: new MemoryRateLimitStore(),
+    store: spyStore,
+    storageProvider: mockStorage,
+    generateContentOverride: async () => {
+      geminiCalls += 1;
+      return { text: '{"taxIncludedInRates":false,"missingFreightWarning":false,"lines":[]}' };
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const prevEnabled = process.env.AI_EXTRACTION_ENABLED;
+  const prevMaxChars = process.env.AI_MAX_TEXT_CHARS;
+  try {
+    process.env.AI_EXTRACTION_ENABLED = 'false';
+    const disabledForm = new FormData();
+    disabledForm.set('supplierId', supplier.id);
+    disabledForm.set('rawEmailText', 'Manifold Rs 2400/pc');
+    const r503 = await fetch(`${baseUrl}/api/rfqs/${rfq.id}/quotes/extract`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'nf_session=unit-session-token',
+        'X-CSRF-Token': 'unit-csrf-token',
+      },
+      body: disabledForm,
+    });
+    assert.equal(r503.status, 503);
+    assert.equal(reserveCalls, 0);
+    assert.equal(geminiCalls, 0);
+
+    process.env.AI_EXTRACTION_ENABLED = 'true';
+    process.env.AI_MAX_TEXT_CHARS = '1000';
+    const bigForm = new FormData();
+    bigForm.set('supplierId', supplier.id);
+    bigForm.set('rawEmailText', 'X'.repeat(1001));
+    const r413 = await fetch(`${baseUrl}/api/rfqs/${rfq.id}/quotes/extract`, {
+      method: 'POST',
+      headers: {
+        Cookie: 'nf_session=unit-session-token',
+        'X-CSRF-Token': 'unit-csrf-token',
+      },
+      body: bigForm,
+    });
+    assert.equal(r413.status, 413);
+    assert.equal(reserveCalls, 0);
+    assert.equal(geminiCalls, 0);
+  } finally {
+    if (prevEnabled === undefined) delete process.env.AI_EXTRACTION_ENABLED;
+    else process.env.AI_EXTRACTION_ENABLED = prevEnabled;
+    if (prevMaxChars === undefined) delete process.env.AI_MAX_TEXT_CHARS;
+    else process.env.AI_MAX_TEXT_CHARS = prevMaxChars;
+    await new Promise<void>((resolve, reject) => {
+      server.closeAllConnections?.();
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  }
+});
+
 test(
   'PostgreSQL integration: quotas, concurrency race protection, idempotency retries, storage reclaim on delete, legacy safety, and token logs',
   { skip: isSafeTestDbConfigured() ? false : TEST_DB_SKIP_REASON },

@@ -50,11 +50,13 @@ import {
   QuotaExceededError,
   evaluateExtractionQuota,
   evaluateStorageQuota,
+  evaluateTokenBudget,
   formatBytesCompact,
   getUtcPeriodBounds,
   normalizePlanTier,
   resolveDefaultNewOrgPlan,
   resolveEffectiveOrganizationPolicy,
+  resolveMonthlyTokenBudget,
 } from './usagePolicy.ts';
 import { recomputeQuotation, validateQuotationDiscounts } from './normalization.ts';
 import { canAssignRole, INVITABLE_ROLES, VALID_ORG_ROLES } from './rbac.ts';
@@ -4196,6 +4198,29 @@ export class PgDataStore {
               reserved: activeReservedBytes,
               remaining: storageEval.remainingBytes ?? 0,
               requestedBytes: incomingBytes,
+            }
+          );
+        }
+
+        const monthlyTokenBudget = resolveMonthlyTokenBudget(process.env);
+        const tokenEval = evaluateTokenBudget({
+          monthlyTokenBudget,
+          usedTokens: monthlyRow?.totalTokens ?? 0,
+        });
+        if (!tokenEval.allowed && monthlyTokenBudget !== null) {
+          throw new QuotaExceededError(
+            `Monthly AI token budget (${monthlyTokenBudget.toLocaleString('en-US')} tokens for ${periodMonth} UTC) reached. Resets on ${resetAtIso}.`,
+            {
+              code: 'MONTHLY_TOKEN_BUDGET_EXCEEDED',
+              organizationId: params.organizationId,
+              planTier: policy.tier,
+              isUnvalidatedHypothesis: policy.isUnvalidatedHypothesis,
+              periodMonth,
+              resetAt: resetAtIso,
+              limit: monthlyTokenBudget,
+              used: monthlyRow?.totalTokens ?? 0,
+              reserved: 0,
+              remaining: tokenEval.remainingTokens ?? 0,
             }
           );
         }
