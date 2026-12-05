@@ -1,14 +1,14 @@
 # NORUS QUOTEFLOW — Final Pre-Publish & Operator Release Checklist
 
 **Scope:** Exact sequential external actions required from the authorized technical owner and legal adult (`18+`) signatory before onboarding pilot customers or publishing to commercial directories.  
-**Precondition:** Codebase at `b834a38d99e524e35d4e6c0bb6e8bf3e75982f25` (`CODE_READY` / `WORKFLOW_READY` / `CI_VERIFIED` on Run `#40`) + local `bun.lock` & Tasks 052–060 documentation updates.  
+**Precondition:** Codebase at `14572360060246174da5c170975f1fe77d6b3efc` (`CODE_READY` / `CI_VERIFIED` on Run `#41`) + local `bun.lock`, `docs/FINAL_RELEASE_EXECUTION_REPORT.md`, `docs/MULTI_PLATFORM_PUBLISHING_PACKAGE.md`, and synchronized canonical docs.  
 **Strict Guardrails:** Do **NOT** skip staging verification, bypass adult legal governance, activate self-serve billing without counsel/MoR verification, or submit to lifetime-deal platforms (`AppSumo`).
 
 ---
 
 ## Stage 1 — Git Synchronization & Closure CI Confirmation
 
-- [ ] Clone `https://github.com/shivbhadrasingrana07-dotcom/NORUS-QUOTEFLOW` cleanly and copy updated local `bun.lock` and Tasks 052–060 `docs/*.md` files from this sandbox.
+- [ ] Clone `https://github.com/shivbhadrasingrana07-dotcom/NORUS-QUOTEFLOW` cleanly and copy updated local `bun.lock` and final release `docs/*.md` files from this sandbox.
 - [ ] Inspect `git status` and `git diff --cached` to confirm zero `.env`, database files, build artifacts (`dist/`), or secret tokens are staged.
 - [ ] Commit and push documentation/lockfile closure commit to `main`.
 - [ ] Verify the resulting GitHub Actions workflow run passes `verify`, `browser-e2e`, and `prod-csp-pg-e2e` cleanly (`100%` green).
