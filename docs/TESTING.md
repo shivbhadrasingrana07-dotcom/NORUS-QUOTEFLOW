@@ -43,20 +43,21 @@ One test in `tests/extractionValidation.test.ts` (`Live Gemini API extraction sm
 RUN_LIVE_GEMINI_TESTS=true GEMINI_API_KEY="your-key" npm test
 ```
 
-## Latest Verification Scope (Task 051 Final Closure)
+## Latest Verification Scope (Tasks 052–060 Final Closure)
 - **REMOTE CI BASELINE (`main`):**
-  - **Run `#38` (`688ad11362a5ed5ee12e66ec0182b044766a6b11`, `47271336481`):** `verify`, `prod-csp-pg-e2e`, and `browser-e2e` all completed with **`success`**.
-  - **Run `#39` (`f7f97b647f05c08a155bda265c77725d033c0245`, `47400110590`):** `verify` **failed** on `tests/task041HardeningAndA11y.test.ts` under CI `NODE_ENV=test`; remediated locally in Task 051 and awaiting operator push for CI Run `#40+`.
-- **VERIFIED LOCALLY (Task 051 Sandbox Execution — Local Fixes on Top of `f7f97b64`):**
+  - **Run `#40` (`b834a38d99e524e35d4e6c0bb6e8bf3e75982f25`, `47405402054`):** **`verify`, `browser-e2e`, and `prod-csp-pg-e2e` all completed with `success`.** (Prior Run `#39` failure on `f7f97b64` is resolved in `b834a38d`.)
+- **VERIFIED LOCALLY (Tasks 052–060 Closure Audit on `b834a38d` + `bun.lock` Sync & Docs):**
+  - `npm ci --ignore-scripts --dry-run`: Passed (`0` exit code; `package-lock.json` valid).
   - `npm run lint` (`tsc --noEmit`): Passed with `0` errors.
-  - `npm test` & CI-mimicked `NODE_ENV=test SESSION_SECRET=... npm test`: **`143` total subtests** across `21` `.test.ts` files (Phase 1: `17` files, `111` tests [`97` pass, `0` fail, `14` skip]; Phase 2: `4` files, `32` tests [`25` pass, `0` fail, `7` skip] = **`122` passing, `0` failing, `21` skipped** [`20` disposable PostgreSQL 16 integration tests + `1` live Gemini smoke test]) via `scripts/run-tests.mjs`.
-  - `tests/task041HardeningAndA11y.test.ts`: `5/5` passing under both default env and `NODE_ENV=test` (programmatic `options.appUrl` CORS matching, email/auth failure log secret redaction, Gemini extractor & `ERROR_WEBHOOK_URL`/`FIREBASE_SERVICE_ACCOUNT_KEY` redaction, `package.json` + `package-lock.json` `tsx` runtime packaging & Cloud Run HTTP lifecycle contracts, and React `ErrorBoundary`/Sidebar/RfqEditModal/ComparisonMatrixPane ARIA accessibility assertions).
-  - `npm run build` (`vite build`): Succeeded (`1,984` modules transformed cleanly into `dist/` in `1.81s`).
+  - `NODE_ENV=test SESSION_SECRET=... npm test`: **`143` total subtests** across `21` `.test.ts` files (Phase 1: `17` files; Phase 2: `4` serialized files = **`122` passing, `0` failing, `21` skipped** via `scripts/run-tests.mjs`):
+    - **`20` skipped — `Requires PostgreSQL`:** Explicit guard refusing managed Cloud SQL without disposable `TEST_DATABASE_URL` / `TEST_SQL_*` (`apiAndDb.test.ts` `4`, `authAndMultiTenancy.test.ts` `3`, `authSecurityTask021.test.ts` `1`, `authSecurityTask023.test.ts` `1`, `e2eWorkflow.test.ts` `1`, `migrationRunner.test.ts` `1`, `objectStorageAndRateLimit.test.ts` `1`, `opsAndMonitoring.test.ts` `4`, `task025PrePilotBlockers.test.ts` `1`, `task035P1Completion.test.ts` `1`, `task037Hardening.test.ts` `1`, `usageQuotas.test.ts` `1`). All `20` PG16 integration tests executed and passed remotely in CI Run `#40`.
+    - **`1` skipped — `Requires Gemini`:** `Live Gemini API extraction smoke test` in `tests/extractionValidation.test.ts` *(skipped both locally and in CI)*.
+  - `npm run build` (`vite build`): Succeeded (`1,984` modules transformed cleanly into `dist/` in `1.77s`).
   - **Staging Verification & Cutover CLI Checks:** `staging:preflight` exits `1` (`10` pass, `6` warn, `6` fail); unconfigured `--mode=offline --json` exits `1` (`RELEASE_BLOCKED`, `highestStage: CODE_READY`, `connectivityVerified: false`, `costVerified: false`); `--mode=synthetic --json` exits `0` (`18` pass, `6` config fail, `12` live not-run, `6` warn, `releaseGate.status: RELEASE_BLOCKED`, `cleanupSummary: 1/1`, zero secret leakage).
-  - **Headless Chromium Browser E2E + UX/Overflow/ARIA Probe:** Passed locally for `tests/browserE2E.mjs` (`BROWSER_E2E_PASSED`, PDF `21,821` bytes / XLSX `7,661` bytes), `tests/browserAuthInvitationE2E.mjs` (`AUTH_INVITATION_BROWSER_E2E_PASSED`), and `node --import tsx tests/browserPublicWebsiteE2E.mjs` (`PUBLIC_WEBSITE_BROWSER_E2E_PASSED`), plus desktop (`1440x900`) & mobile (`390x844`) zero-overflow, Escape-key modal & mobile-drawer close, and split-award radio ARIA checks (`11` accessible radio selectors).
-  - **Refusal Guard Check:** Verified `tests/browserProdCspPG16E2E.mjs` and `staging:verify --mode=live-staging` (without `--confirm-live-staging` + `--operator-authorized` or targeting prod/loopback SQL) fail fast and refuse cleanly.
+  - **Headless Chromium Browser E2E + Viewport Probe:** Passed locally for `tests/browserE2E.mjs` (`BROWSER_E2E_PASSED`, PDF `21,821` bytes / XLSX `7,656` bytes), `tests/browserAuthInvitationE2E.mjs` (`AUTH_INVITATION_BROWSER_E2E_PASSED`), and `node --import tsx tests/browserPublicWebsiteE2E.mjs` (`PUBLIC_WEBSITE_BROWSER_E2E_PASSED`), plus desktop (`1440x900`) & mobile (`390x844`) zero-overflow & zero application runtime error checks.
+  - **Refusal Guard Check:** Verified `tests/browserProdCspPG16E2E.mjs` fails fast and refuses cleanly locally when disposable PostgreSQL 16 is unset (passed remotely in CI Run `#40` `prod-csp-pg-e2e`).
 - **BLOCKED / SKIPPED in Current Container (Requires External Live Keys / External Infra):**
-  - Local disposable PostgreSQL 16 (`20` skipped PG subtests locally — passed remotely in CI Run `#38`, awaiting push for `#40+`), live Gemini API (`1` skipped test in `tests/extractionValidation.test.ts`; `costVerified: false`), and live staging cloud service connectivity probes (Cloud SQL, S3/R2 bucket, Resend DNS/API, Firebase Authorized Domains/IAM, `ERROR_WEBHOOK_URL`). Managed Cloud SQL and production services were intentionally never connected or mutated.
+  - Local disposable PostgreSQL 16 (`20` skipped PG subtests locally — passed in CI Run `#40`), live Gemini API (`1` skipped test in `tests/extractionValidation.test.ts`; `costVerified: false`), and live staging cloud service connectivity probes (Cloud SQL, S3/R2 bucket, Resend DNS/API, Firebase Authorized Domains/IAM, `ERROR_WEBHOOK_URL`). Managed Cloud SQL and production services were intentionally never connected or mutated.
 
 ### `xlsx@0.18.5` Replacement Regression Gate (Verified in Task 013)
 All four regression gates passed after uninstalling `xlsx@0.18.5`:
