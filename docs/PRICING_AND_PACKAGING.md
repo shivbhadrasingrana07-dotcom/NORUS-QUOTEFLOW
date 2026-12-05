@@ -16,12 +16,12 @@
   - **`business`:** `800` AI extractions/UTC month + `100 GiB` private storage.
 - **Transactional Concurrency & Telemetry:** Two-phase `ai_extraction_reservations` (`FOR UPDATE` + `Idempotency-Key` + maintenance expiration) and `ai_token_usage_logs` capturing real Gemini `usageMetadata`.
 
-### What Is Missing Before Charging Money
-1. **In-App Quota & Plan UI (`MISSING`):** `GET /api/organization/usage` exists on the backend (`server.ts:1577`), but `src/` never calls or renders it. Buyers cannot see extractions used, storage used, or reset dates.
+### What Already Exists vs. What Is Missing Before Charging Money
+1. **In-App Quota & Plan UI (`IMPLEMENTED — Task 035`):** `GET /api/organization/usage` (`server.ts`) is wired to `src/components/UsageQuotaPanel.tsx` (`OrganizationView`), `DashboardView`, `RfqWorkspace` Upload tab warnings, and `src/lib/apiError.ts` (`429` quota banner).
 2. **Seat / Multi-Organization Cap Enforcement (`MISSING`):** `organizationMemberships` and `POST /api/organizations` have **no** plan-based user seat limit or organization-count limit (e.g., if Starter caps at 3 users or Business allows 3 plants, that check is not yet enforced in `server/pgStore.ts`).
 3. **Feature-Gate Separation (`PARTIAL`):** Currently, all plans unlock split awards, Item Price Memory, Excel/PDF exports, and audit logs identically—only extraction volume and storage differentiate tiers.
 4. **Checkout, Upgrade, Downgrade, Cancellation & Webhook Lifecycle (`MISSING`):** Zero payment provider integration (`0` checkout URLs, webhooks, plan provisioning handlers, or cancellation flows).
-5. **Custom Enterprise / Over-Limit Handling (`PARTIAL`):** DB overrides (`monthly_extraction_limit_override`, `storage_limit_bytes_override`) exist in schema, but there is no self-serve upgrade CTA or overage pack flow when a user hits HTTP `429`.
+5. **Custom Enterprise / Over-Limit Handling (`PARTIAL`):** DB overrides (`monthly_extraction_limit_override`, `storage_limit_bytes_override`) exist in schema and `UsageQuotaPanel` shows plan caps, but there is no self-serve upgrade checkout CTA or overage pack billing flow when a user hits HTTP `429`.
 
 ---
 
@@ -37,7 +37,7 @@ The following mapping uses **only capabilities that genuinely exist or are simpl
 | **Organizations / Workspaces** | `1` organization *(needs backend enforcement before billing)* | `1` organization *(needs backend enforcement)* | Up to `3–5` organizations *(multi-org switcher already built)* |
 | **Team Seats / RBAC** | Up to `3` active members + unlimited read-only/approver check? *(or 3–5 total seats; needs backend check)* | Up to `10` active members (full 5-role RBAC: Owner, Admin, Buyer, Approver, Viewer) | Up to `25` active members + priority onboarding |
 | **Core Workflow** | RFQs, PDF/XLSX/CSV/image/email extraction, arithmetic gate, GST/VAT landed cost, single-package award, PDF/Excel CS export | Everything in Starter + **Split-Award Simulation** + **Item Price Memory & Price History** *(requires adding lightweight tier gate on split/price-memory if gated)* | Everything in Professional + Multi-plant shared catalog readiness / custom quota overrides (`*_override` columns already exist) |
-| **Must Be Built Before Enforcing Tier Differences** | Plan usage bar in UI, seat cap check in `invite`, checkout link. | Feature flag / tier enforcement if split-award or price-memory is gated to Pro+, plus upgrade prompt. | Multi-org quota cap enforcement + manual invoice/MoR billing flow. |
+| **Must Be Built Before Enforcing Tier Differences** | Seat cap check in `invite`, billing checkout/upgrade CTA. | Feature flag / tier enforcement if split-award or price-memory is gated to Pro+, plus upgrade prompt. | Multi-org quota cap enforcement + manual invoice/MoR billing flow. |
 
 > **Recommendation on Feature Gating:** Keep **arithmetic verification**, **PDF/Excel exports**, and **audit logs** available on **all** paid tiers—never cripple procurement safety or core exports on Starter. Differentiate cleanly on **AI extraction volume, storage, team seats, multi-organization count, and advanced analytics/Item Price Memory/split awards**.
 

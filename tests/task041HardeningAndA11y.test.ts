@@ -209,6 +209,7 @@ test('runtime packaging, lockfile sync, and graceful server lifecycle contracts 
     packages: Record<
       string,
       {
+        version?: string;
         dependencies?: Record<string, string>;
         devDependencies?: Record<string, string>;
         dev?: boolean;
@@ -228,6 +229,47 @@ test('runtime packaging, lockfile sync, and graceful server lifecycle contracts 
     lock.packages['node_modules/tsx']?.dev,
     undefined,
     'package-lock.json node_modules/tsx must not be marked dev-only'
+  );
+  assert.equal(
+    lock.packages['node_modules/dompurify']?.version,
+    '3.5.1',
+    'package-lock.json must resolve patched dompurify@3.5.1'
+  );
+  assert.equal(
+    lock.packages['node_modules/websocket-driver']?.version,
+    '0.8.3',
+    'package-lock.json must resolve patched websocket-driver@0.8.3'
+  );
+
+  const rawBunLock = fs.readFileSync(path.resolve(process.cwd(), 'bun.lock'), 'utf8');
+  const bunLock = JSON.parse(rawBunLock.replace(/,(\s*[}\]])/g, '$1')) as {
+    workspaces: Record<
+      string,
+      {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      }
+    >;
+    packages: Record<string, [string, ...unknown[]]>;
+  };
+  assert.ok(
+    bunLock.workspaces['']?.dependencies?.tsx,
+    'bun.lock root dependencies must include tsx'
+  );
+  assert.equal(
+    bunLock.workspaces['']?.devDependencies?.tsx,
+    undefined,
+    'bun.lock root devDependencies must not include tsx'
+  );
+  assert.equal(
+    bunLock.packages.dompurify?.[0],
+    'dompurify@3.5.1',
+    'bun.lock must pin patched dompurify@3.5.1'
+  );
+  assert.equal(
+    bunLock.packages['websocket-driver']?.[0],
+    'websocket-driver@0.8.3',
+    'bun.lock must pin patched websocket-driver@0.8.3'
   );
 
   const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');

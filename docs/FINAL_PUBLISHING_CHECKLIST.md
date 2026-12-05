@@ -1,21 +1,21 @@
 # NORUS QUOTEFLOW — Final Pre-Publish & Operator Release Checklist
 
-**Scope:** Exact sequential external actions required from the authorized technical owner and legal adult (`18+`) signatory before onboarding pilot customers or publishing to commercial directories.  
-**Precondition:** Codebase at `14572360060246174da5c170975f1fe77d6b3efc` (`CODE_READY` / `CI_VERIFIED` on Run `#41`) + local `bun.lock`, `docs/FINAL_RELEASE_EXECUTION_REPORT.md`, `docs/MULTI_PLATFORM_PUBLISHING_PACKAGE.md`, and synchronized canonical docs.  
-**Strict Guardrails:** Do **NOT** skip staging verification, bypass adult legal governance, activate self-serve billing without counsel/MoR verification, or submit to lifetime-deal platforms (`AppSumo`).
+**Scope:** Exact sequential external actions covering all 12 external blocker domains required from the authorized technical owner and legal adult (`18+`) signatory before onboarding pilot customers or publishing to commercial directories.  
+**Precondition:** Remote `main` at `be52524191690aeb55a352cac99fe3ff059d6bcf` (`CODE_READY` `100%` / `CI_VERIFIED` on Run `#42`) + local `bun.lock` (`dompurify@3.5.1`, `websocket-driver@0.8.3`, runtime `tsx`), `tests/task041HardeningAndA11y.test.ts`, `README.md`, `walkthrough.md`, and synchronized `docs/*.md`.  
+**Strict Guardrails:** Do **NOT** skip staging verification, bypass adult (`18+`) legal governance, activate self-serve billing without counsel/MoR verification, or submit to lifetime-deal platforms (`AppSumo`).
 
 ---
 
 ## Stage 1 — Git Synchronization & Closure CI Confirmation
 
-- [ ] Clone `https://github.com/shivbhadrasingrana07-dotcom/NORUS-QUOTEFLOW` cleanly and copy updated local `bun.lock` and final release `docs/*.md` files from this sandbox.
+- [ ] Clone `https://github.com/shivbhadrasingrana07-dotcom/NORUS-QUOTEFLOW` cleanly and copy updated `bun.lock`, `tests/task041HardeningAndA11y.test.ts`, `README.md`, `walkthrough.md`, and `docs/*.md` from this workspace.
 - [ ] Inspect `git status` and `git diff --cached` to confirm zero `.env`, database files, build artifacts (`dist/`), or secret tokens are staged.
-- [ ] Commit and push documentation/lockfile closure commit to `main`.
+- [ ] Commit and push lockfile/test/documentation closure commit to `main`.
 - [ ] Verify the resulting GitHub Actions workflow run passes `verify`, `browser-e2e`, and `prod-csp-pg-e2e` cleanly (`100%` green).
 
 ---
 
-## Stage 2 — Adult (`18+`) Governance & Legal Finalization (Mandatory Before Pilot / Revenue)
+## Stage 2 — Adult (`18+`) Governance & Legal Finalization *(Blocker #10)*
 
 - [ ] Complete adult (`18+`) parent/guardian co-founder authorization or incorporated business entity formation (`docs/BUSINESS_GOVERNANCE_CHECKLIST.md`).
 - [ ] Designate adult bank account, tax/PAN/GST compliance registration, and domain/marketplace KYC ownership.
@@ -24,19 +24,14 @@
 
 ---
 
-## Stage 3 — Isolated Staging Provisioning & `STAGING_VERIFIED` Gate
+## Stage 3 — Isolated Staging Provisioning & `STAGING_VERIFIED` Gate *(Blockers #1–#6)*
 
-- [ ] Provision **isolated staging resources** (strictly separate from production names, keys, buckets, and databases):
-  - Cloud SQL PostgreSQL `16` staging instance + `quoteflow_staging` database, automated daily backups, and `7`-day Point-in-Time Recovery (PITR).
-  - Private S3 or Cloudflare R2 staging bucket (`STORAGE_PROVIDER=s3`) with `100%` public access blocked and versioning enabled.
-  - Resend verified staging sending domain (`SPF`, `DKIM`, `DMARC`) + `EMAIL_FROM` + `CONTACT_NOTIFICATION_EMAIL` + `APPROVED_TEST_EMAILS`.
-  - Google Secret Manager entries (`SESSION_SECRET`, distinct `RATE_LIMIT_HMAC_SECRET`, `SQL_*`, `S3_*`, `RESEND_API_KEY`, `GEMINI_API_KEY` with budget cap, `ERROR_WEBHOOK_URL`).
-  - Firebase Console Authorized Domains (`staging` hostname) and Cloud Run service account Identity Toolkit read role.
-- [ ] Capture pre-migration snapshot (`gcloud sql backups create`) and verify `npm run staging:preflight -- --env=staging` reports zero `FAIL`s.
-- [ ] Run non-mutating migration checks (`npm run db:migrate:schema -- --status --target=staging` and `--dry-run --target=staging`) followed by backed-up apply (`--apply --target=staging --confirm-backup-id=<BACKUP_ID>`).
-- [ ] Inspect/verify first-owner bootstrap if migrated org is present (`npm run org:bootstrap-owner -- --inspect --org-id=org-kalyani-hydraulics --target=staging`).
-- [ ] Execute PITR clone restore drill in staging Cloud SQL and record actual RTO/RPO timing.
-- [ ] Deploy staging Cloud Run (`NODE_ENV=production`, `DEPLOY_ENV=staging`, `DEMO_MODE=false`, `CSP_MODE=enforce`) and execute:
+- [ ] **[Blocker #1] Isolated Staging Compute & Runtime Env:** Provision dedicated staging Cloud Run service (`NODE_ENV=production`, `DEPLOY_ENV=staging`, `DEMO_MODE=false`, `CSP_MODE=enforce`, staging `APP_URL`, `ALLOWED_ORIGINS`) and verify `npm run staging:preflight -- --env=staging` exits `0`.
+- [ ] **[Blocker #2] Managed Cloud SQL PG16 + Backups + PITR + Restore Drill:** Provision isolated `quoteflow_staging` instance with automated daily backups and `7`-day PITR; create on-demand snapshot (`gcloud sql backups create`), run `--status` and `--dry-run`, apply `0001`–`0004` via `npm run db:migrate:schema -- --apply --target=staging --confirm-backup-id=<BACKUP_ID>`, inspect `org:bootstrap-owner`, and execute a PITR clone restore timing drill.
+- [ ] **[Blocker #3] Private Object Storage (`S3/R2`):** Provision private staging bucket (`STORAGE_PROVIDER=s3`) with 100% public access blocked and versioning enabled.
+- [ ] **[Blocker #4] Transactional Email (`Resend`):** Verify staging DNS domain (`SPF`, `DKIM`, `DMARC`), configure `EMAIL_FROM`, `CONTACT_NOTIFICATION_EMAIL`, and `APPROVED_TEST_EMAILS`.
+- [ ] **[Blocker #5] Firebase Auth Console & IAM:** Add staging hostname to Firebase Authorized Domains and confirm Cloud Run service account Identity Toolkit read permission.
+- [ ] **[Blocker #6] Secret Manager & Budget-Capped Gemini API:** Mount `SESSION_SECRET`, distinct `RATE_LIMIT_HMAC_SECRET`, `SQL_*`, `S3_*`, `RESEND_API_KEY`, budget-capped `GEMINI_API_KEY`, and `ERROR_WEBHOOK_URL`, then run:
   ```bash
   npm run staging:verify -- --mode=live-staging --confirm-live-staging --operator-authorized \
     --target=staging --staging-url="https://<staging-domain>" \
@@ -44,25 +39,19 @@
     --approved-test-recipients="<approved-ops-mailbox>" \
     --enable-live-gemini --strict-gate --json --out=reports/staging-verification-evidence.json
   ```
-- [ ] Confirm `releaseGate.status === "STAGING_VERIFIED"`, `connectivityVerified === true`, `costVerified === true`, and update `docs/UNIT_ECONOMICS_VALIDATION.md` with measured real Gemini token usage & INR cost ranges.
+- [ ] Confirm `releaseGate.status === "STAGING_VERIFIED"`, `connectivityVerified === true`, `costVerified === true`, and record empirical Gemini token COGS in `docs/UNIT_ECONOMICS_VALIDATION.md`.
 
 ---
 
-## Stage 4 — Separate Production Cutover & Track A Assisted Pilots
+## Stage 4 — Separate Production Cutover, Monitoring & Track A Pilots *(Blockers #7, #11)*
 
-- [ ] Repeat isolated resource provisioning for production (`Cloud SQL` prod with `7`-day PITR, separate `S3/R2` bucket, separate `SESSION_SECRET` / `RATE_LIMIT_HMAC_SECRET`, custom production domain `APP_URL` + `ALLOWED_ORIGINS`, Firebase Authorized Domains, Cloud Monitoring uptime alert on `/api/health/ready`, `ERROR_WEBHOOK_URL`, and `ops:maintenance` Cloud Scheduler if `MAINTENANCE_INTERVAL_MINUTES=0`).
-- [ ] Run `npm run staging:preflight -- --env=production`.
-- [ ] Create production backup snapshot and execute `npm run db:migrate:schema -- --apply --target=production --confirm-backup-id=<PROD_BACKUP_ID> --confirm-production`.
-- [ ] Bootstrap `org-kalyani-hydraulics` (`npm run org:bootstrap-owner -- --issue-token --org-id=org-kalyani-hydraulics --target=production --confirm-org=org-kalyani-hydraulics --email="<founder-verified-email>"`) if retained in prod.
-- [ ] Deploy production Cloud Run revision at `0%` traffic, probe `/api/health/ready` -> `200`, inspect security headers (`CSP`, `HSTS`, `COOP`), then shift traffic (`100%`).
-- [ ] Onboard `1–3` Track A design-partner Indian SME manufacturers under adult-signed pilot agreements (`$0` / manual GST invoice) to measure actual RFQ volume, token COGS, and willingness to pay (`docs/PRICING_VALIDATION_PLAN.md`).
+- [ ] **[Blocker #7] Isolated Production Infra, Monitoring & Canary Cutover:** Repeat isolated Secret Manager, private prod `S3/R2` bucket, Resend domain, Firebase Authorized Domains/IAM, Cloud SQL prod + `7`-day PITR + restore timing check, `db:migrate:schema -- --apply --target=production --confirm-backup-id=<PROD_BACKUP_ID> --confirm-production`, `org:bootstrap-owner` for `org-kalyani-hydraulics`, `/api/health/ready` Cloud Monitoring uptime alerting, `ERROR_WEBHOOK_URL`, `ops:maintenance` Cloud Scheduler, and zero-traffic Cloud Run canary probe (`200` + enforced CSP/HSTS/COOP headers) before `100%` shift.
+- [ ] **[Blocker #11] Design-Partner Pilots (Track A):** Onboard `1–3` Indian SME manufacturing plants under adult-signed pilot agreements (`$0` / manual GST invoice) to measure RFQ throughput, real Gemini COGS, and willingness to pay (`docs/DESIGN_PARTNER_PROGRAM.md`, `docs/PRICING_VALIDATION_PLAN.md`).
 
 ---
 
-## Stage 5 — Track B Commercial Billing & Marketplace Publishing Readiness
+## Stage 5 — Track B Commercial Billing, Seat Limits & Marketplace Publishing *(Blockers #8, #9, #12)*
 
-- [ ] Implement server-side member seat caps (`3` / `10` / `25`) and multi-org limits matching final validated pricing tiers.
-- [ ] Integrate adult/entity-verified payment gateway / Merchant of Record webhooks, automated upgrade/downgrade/cancellation handling, and GST/LUT invoicing.
-- [ ] Capture `3–5` high-resolution `1270×760` screenshots and record the `90s` walkthrough video (`docs/YOUTUBE_DEMO_PACKAGE.md`) using `DEMO_MODE=true` synthetic data only.
-- [ ] Confirm support SLA mailbox, published customer onboarding FAQ, and cancellation flow match live production terms (`docs/MARKETPLACE_LISTING_PACKAGE.md`).
-- [ ] Submit listings in disciplined order (`GitHub README/Topics -> YouTube Demo -> SaaSHub -> AlternativeTo -> Product Hunt -> G2 / Capterra` after `2–3` verified pilot reviews). **Do NOT list on AppSumo / LTD marketplaces.**
+- [ ] **[Blocker #9] Server-Side Seat & Multi-Org Caps:** Implement SQL/API enforcement in `server/pgStore.ts` and `POST /api/organizations` for member seat limits (`3` / `10` / `25`) and org counts (`1` / `1` / `3`) matching validated plans.
+- [ ] **[Blocker #8] Payment / MoR Webhook Lifecycle & Tax:** Integrate adult/entity-verified MoR (`Dodo Payments` / `Paddle`) with raw-body cryptographic signature checks, `300s` replay guard, idempotent `billing_webhook_events` SQL persistence, upgrade/downgrade/cancellation states, and GST/LUT invoicing (`docs/MULTI_PLATFORM_PUBLISHING_PACKAGE.md`).
+- [ ] **[Blocker #12] Publishing Visual Assets, Support SLA & Adult Publisher KYC:** Configure live custom domain, `support@` SLA inbox, capture `3–5` `1270×760` screenshots + `90s` walkthrough video (`DEMO_MODE=true` synthetic data only, `docs/YOUTUBE_DEMO_PACKAGE.md`), collect `2–5` real pilot reviews, complete adult publisher KYC, and submit in channel order (`GitHub -> YouTube -> SaaSHub -> AlternativeTo -> Product Hunt -> G2 / Capterra`). **Do NOT list on AppSumo / LTD marketplaces.**

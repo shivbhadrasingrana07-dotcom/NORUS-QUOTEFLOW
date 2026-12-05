@@ -2,9 +2,9 @@
 
 **Program Closed:** 2026-12-04  
 **Product:** NORUS QUOTEFLOW — B2B Pre-PO Supplier Quotation Intelligence  
-**Remote GitHub `main` Baseline Verified:** `14572360060246174da5c170975f1fe77d6b3efc` (`2026-12-05T04:43:00Z` — `"docs: update project status and closure reports"`)  
-**Verified Passing GitHub Actions CI Run:** **Run `#41`** (`47480114781`) on `14572360`: **`verify` (`success`), `browser-e2e` (`success`), `prod-csp-pg-e2e` (`success`)**  
-**Local Workspace Parity:** `216/217` remote files match `14572360` byte-for-byte; local `bun.lock` already has runtime `tsx` alignment matching `package-lock.json`, alongside final release documentation (`docs/FINAL_RELEASE_EXECUTION_REPORT.md`, `docs/MULTI_PLATFORM_PUBLISHING_PACKAGE.md`, and synchronized canonical status docs). Product source code is **frozen**.
+**Remote GitHub `main` Baseline Verified:** `be52524191690aeb55a352cac99fe3ff059d6bcf` (`2026-12-05T05:30:38Z` — `"docs: update project status for final release execution"`)  
+**Verified Passing GitHub Actions CI Run:** **Run `#42`** (`47484187916`) on `be525241`: **`verify` (`success`), `browser-e2e` (`success`), `prod-csp-pg-e2e` (`success`)**  
+**Local Workspace Parity:** `219/219` files match `be525241`, with local `bun.lock` synchronized (`tsx` in `dependencies` + `dompurify@3.5.1` + `websocket-driver@0.8.3`), `tests/task041HardeningAndA11y.test.ts` updated to assert lockfile parity, and final release reports synchronized. Product feature scope is **frozen**.
 
 ---
 
@@ -23,19 +23,19 @@ Tasks 041–060 and the Final Release Execution consolidated full application se
 | **Task 047** | `docs/TASK_047_PRODUCTION_READINESS.md` | **Complete (`NO-GO` Infra)** | Cloud Run/SQL cutover code ready; blocked externally on Cloud SQL PITR + `0001`–`0004`, private S3/R2, Resend DNS, Firebase Authorized Domains/IAM, Secret Manager, and `ERROR_WEBHOOK_URL`. |
 | **Task 048** | `docs/TASK_048_COMMERCIAL_READINESS.md` | **Complete (`NO-GO` Commercial/Legal)** | Documents mandatory adult (`18+`) signatory/entity governance, `REVIEW DRAFT` legal pages, `costVerified: false`, unvalidated INR tiers, missing billing/MoR, and missing server-side seat caps. |
 | **Task 049** | `docs/TASK_049_MARKETPLACE_PUBLISHING_PACKAGE.md` | **Complete (`PUBLISHING_AUTHORIZED: BLOCKED`)** | Audited G2/Capterra/Product Hunt/AppSumo/Cloud Marketplaces, reconciled stale `UsageQuotaPanel` claim in `MARKETPLACE_LISTING_PACKAGE.md`, rejected AppSumo LTDs, and listed missing assets. |
-| **Task 050** | `docs/FINAL_RELEASE_GATE_REPORT.md` | **Updated (`NO-GO`)** | Authoritative gate matrix separating Assisted Private Pilot track (`Track A`) vs Public Marketplace Launch track (`Track B`). |
+| **Task 050** | `docs/FINAL_RELEASE_GATE_REPORT.md` | **Updated (`NO-GO`)** | Authoritative 9-gate matrix separating Assisted Private Pilot track (`Track A`) vs Public Marketplace Launch track (`Track B`). |
 | **Task 051** | `docs/TASK_051_FINAL_CLOSURE_REPORT.md` | **Shipped & Green (`b834a38d`, Run `#40`)** | Fixed Run `#39` failure, synced `package-lock.json`, patched `dompurify`/`websocket-driver`, extended redaction/ARIA, verified `NODE_ENV=test`. |
-| **Tasks 052–060** | `docs/TASK_052_TO_060_CLOSURE_REPORT.md` + `docs/FINAL_PUBLISHING_CHECKLIST.md` | **Shipped & Green (`14572360`, Run `#41`)** | Verified `b834a38d`, reconciled canonical docs, classified every skipped test (`20` PG + `1` Gemini), confirmed `0` open P0/P1 code blockers, and shipped `FINAL_PUBLISHING_CHECKLIST.md`. |
-| **Final Release Execution** | `docs/FINAL_RELEASE_EXECUTION_REPORT.md` + `docs/MULTI_PLATFORM_PUBLISHING_PACKAGE.md` | **Frozen & Closed (`NO-GO` Launch)** | Independently verified `14572360` + CI Run `#41`, completed 16-platform publishing package, billing webhook safety blueprint, support SLA, buyer FAQ, and separated all 8 Completion Standard gates. |
+| **Tasks 052–060** | `docs/TASK_052_TO_060_CLOSURE_REPORT.md` + `docs/FINAL_PUBLISHING_CHECKLIST.md` | **Shipped & Green (`be525241`, Run `#42`)** | Verified `b834a38d` -> `14572360` -> `be525241`, reconciled canonical docs, classified every skipped test (`20` PG + `1` Gemini), confirmed `0` open P0/P1 code blockers, and shipped `FINAL_PUBLISHING_CHECKLIST.md`. |
+| **Final One-Shot Closure** | `docs/FINAL_RELEASE_EXECUTION_REPORT.md` + `docs/MULTI_PLATFORM_PUBLISHING_PACKAGE.md` | **Frozen & Closed (`NO-GO` Launch)** | Verified `be525241` + CI Run `#42`, synced `bun.lock` (`dompurify@3.5.1`, `websocket-driver@0.8.3`, runtime `tsx`) + lockfile regression check, documented all 9 independent gates with measurable %, and 12 external blocker checklists. |
 
 ---
 
 ## 2. Final Direct Local Verification Summary (Post-All Edits)
 
-- **`npm ci --ignore-scripts --dry-run`:** Exited `0`.
+- **`npm ci --ignore-scripts` & `npm ci --ignore-scripts --dry-run`:** Exited `0` (`package-lock.json` and `node_modules` synced cleanly; `bun.lock` synchronized via `bun update dompurify websocket-driver`).
 - **`npm run lint` (`tsc --noEmit`):** `0` errors.
-- **`npm run build` (`vite build`):** `1,984` modules built cleanly in `3.17s`.
-- **`NODE_ENV=test SESSION_SECRET=... npm test` (`scripts/run-tests.mjs` across `21` `.test.ts` files):** `143` subtests (`122` pass, `0` fail, `21` skipped locally: `20` `Requires PostgreSQL` [passed remotely in CI Run `#41`] + `1` `Requires Gemini`).
-- **Playwright Chromium E2E (`browserE2E.mjs`, `browserAuthInvitationE2E.mjs`, `browserPublicWebsiteE2E.mjs`):** All passed with `0` application runtime errors, plus clean PG16-required refusal verification on `browserProdCspPG16E2E.mjs` (passed remotely in CI Run `#41`).
+- **`npm run build` (`vite build`):** `1,984` modules built cleanly.
+- **`NODE_ENV=test SESSION_SECRET=... npm test` (`scripts/run-tests.mjs` across `21` `.test.ts` files):** `143` subtests (`122` pass, `0` fail, `21` skipped locally: `20` `Requires PostgreSQL` [passed remotely in CI Run `#42`] + `1` `Requires Gemini`).
+- **Playwright Chromium E2E (`browserE2E.mjs`, `browserAuthInvitationE2E.mjs`, `browserPublicWebsiteE2E.mjs`, `browserProdCspPG16E2E.mjs`):** Passed remotely in CI Run `#42` (`browser-e2e` and `prod-csp-pg-e2e` on `be525241`); locally container Chromium binary is absent, while `browserProdCspPG16E2E.mjs` cleanly refuses execution when disposable PostgreSQL 16 is unset.
 - **Staging CLI Safety Checks:** `staging:preflight` and `staging:verify --mode=offline|synthetic` executed safely with zero mutation to managed Cloud SQL and cleanly reported `connectivityVerified: false`, `costVerified: false`, and `RELEASE_BLOCKED`.
 

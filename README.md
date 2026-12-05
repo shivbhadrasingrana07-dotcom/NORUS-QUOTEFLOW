@@ -177,7 +177,7 @@ npm run build            # Production Vite bundle build
 - **Static Reference FX Defaults:** Non-RFQ currency conversion defaults to editable reference rates (`exchangeRateToRfq`) rather than a live FX API feed.
 - **In-App Usage Meters & Unvalidated Tier Hypotheses:** Monthly AI extraction and storage caps (`0002_usage_quotas_and_tokens.sql`) are enforced server-side (`429`) and surfaced in-app (`GET /api/organization/usage` via `UsageQuotaPanel`, `DashboardView`, and `RfqWorkspace`), while online checkout/seat-cap billing and live Gemini token calibration (`costVerified: false`) remain pending staging/pilot execution.
 - **No Active Self-Serve Billing & Unvalidated Pricing:** Online payment/checkout is inactive. All pricing figures on `/pricing` (`₹2,999`, `₹7,999`, `₹18,999` and USD estimates) are unvalidated early-access hypotheses pending live pilot cost calibration (`tokenCostVerified: false`).
-- **Managed Cloud SQL Cutover Pending Verification:** While CI Run `#35` verifies `0000`–`0004` on ephemeral PostgreSQL 16, managed Cloud SQL rollout requires running `npm run db:migrate:schema` (`docs/STAGING_READINESS_CHECKLIST.md`).
+- **Managed Cloud SQL Cutover Pending Verification:** While CI Run `#42` (`be525241`) verifies `0000`–`0004` on ephemeral PostgreSQL 16, managed Cloud SQL rollout requires running `npm run db:migrate:schema` (`docs/STAGING_READINESS_CHECKLIST.md`).
 
 ---
 

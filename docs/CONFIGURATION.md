@@ -140,15 +140,15 @@
 | :--- | :--- | :--- |
 | Staging config & isolation preflight (`npm run staging:preflight`) | `IMPLEMENTED — EXTERNAL ENV UNCONFIGURED` | Tooling verified (`server/stagingPreflight.ts`, `server/targetGuard.ts`, `scripts/staging-preflight.ts`); container env reports `6` FAIL (`NODE_ENV`, `SESSION_SECRET`, `RATE_LIMIT_HMAC_SECRET`, `STORAGE_PROVIDER=s3`, `RESEND_API_KEY`, `GEMINI_API_KEY`) until external staging secrets/endpoints are mounted (`RELEASE_BLOCKED`) |
 | Cloud SQL backup & recovery procedure | `NOT CONFIGURED` / `UNKNOWN / CANNOT VERIFY` | Runbook documented; `db:migrate:schema` enforces `--confirm-backup-id=<id>` on remote targets, while live GCP PITR/snapshots await operator provisioning |
-| `0000`–`0004` migration status | `NOT CONFIGURED ON CLOUD SQL` *(Verified in CI Run `#41`)* | Consolidated runner `npm run db:migrate:schema` (`--status`, `--dry-run`, `--apply`, `--baseline`, `--rollback-to`) passed PG16 CI Run `#41` (`14572360`); not yet applied to live Cloud SQL |
+| `0000`–`0004` migration status | `NOT CONFIGURED ON CLOUD SQL` *(Verified in CI Run `#42`)* | Consolidated runner `npm run db:migrate:schema` (`--status`, `--dry-run`, `--apply`, `--baseline`, `--rollback-to`) passed PG16 CI Run `#42` (`be525241`); not yet applied to live Cloud SQL |
 | Organization owner bootstrap | `NOT CONFIGURED` | Hardened `scripts/bootstrap-org-owner.ts` (`--target=`, `--confirm-org=`, redacted URL default, verified-email default) present; `org-kalyani-hydraulics` awaits founder claim |
 | Private S3/R2 storage | `NOT CONFIGURED` | Local dev/test defaults `local`; `NODE_ENV=production` fails closed unless `STORAGE_PROVIDER=s3` + `S3_*` configured |
 | Resend verified email domain | `NOT CONFIGURED` | Local dev/test uses `DevOutboxEmailProvider`; `NODE_ENV=production` fails closed unless `RESEND_API_KEY` + valid `EMAIL_FROM` configured |
 | Firebase Authorized Domains | `UNKNOWN / CANNOT VERIFY` | `firebase-applet-config.json` valid for `favorable-emblem-zxq1s`; Firebase Console Authorized Domains & Cloud Run Identity Toolkit IAM require console verification |
-| `CSP_MODE=enforce` | `NOT CONFIGURED` *(Verified in CI `prod-csp-pg-e2e` Run `#41`)* | Verified end-to-end against PG16 in CI Run `#41` (`14572360`); staging/prod Cloud Run env defaults `report-only` until `CSP_MODE=enforce` is set |
+| `CSP_MODE=enforce` | `NOT CONFIGURED` *(Verified in CI `prod-csp-pg-e2e` Run `#42`)* | Verified end-to-end against PG16 in CI Run `#42` (`be525241`); staging/prod Cloud Run env defaults `report-only` until `CSP_MODE=enforce` is set |
 | `ERROR_WEBHOOK_URL` & monitoring | `NOT CONFIGURED` | `ERROR_WEBHOOK_URL` unset; external Cloud Monitoring uptime alerts on `/api/health/ready` unverified |
 | Staging Gemini schema validation | `BLOCKED` / `NOT CONFIGURED` | Shell `GEMINI_API_KEY` & `RUN_LIVE_GEMINI_TESTS` unset (`1` live test skipped locally & in CI; `costVerified: false`) |
-| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` *(Code + CI Verified)* | Route implemented (`server.ts`, verified in CI `prod-csp-pg-e2e` Run `#41` & unit suite); intentionally not probed against live Cloud SQL in sandbox |
+| `/api/health/ready` verification | `UNKNOWN / CANNOT VERIFY` *(Code + CI Verified)* | Route implemented (`server.ts`, verified in CI `prod-csp-pg-e2e` Run `#42` & unit suite); intentionally not probed against live Cloud SQL in sandbox |
 
 ## Organization Usage Quota Policy (`server/usagePolicy.ts` — Task 017)
 
