@@ -304,6 +304,52 @@ export function ExtractionReviewPane({
     });
   };
 
+  const commitOnEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.currentTarget.blur();
+    }
+  };
+
+  const isHeaderDirty =
+    Number(headerDraft.freightCharges) !== activeQuote.freightCharges ||
+    Number(headerDraft.packingForwarding) !== activeQuote.packingForwarding ||
+    Number(headerDraft.globalDiscount) !== activeQuote.globalDiscount ||
+    Number(headerDraft.exchangeRateToRfq) !== activeQuote.exchangeRateToRfq ||
+    (headerDraft.leadTimeDays.trim() === '' ? null : Number(headerDraft.leadTimeDays)) !==
+      activeQuote.leadTimeDays ||
+    headerDraft.paymentTerms !== (activeQuote.paymentTerms ?? '');
+
+  const isLineDraftDirty = (line: QuotationLine) => {
+    const draft = lineDrafts[line.id];
+    if (!draft) return false;
+    const quotedQty = draft.quotedQty.trim() === '' ? null : Number(draft.quotedQty);
+    const quotedUnitRate =
+      draft.quotedUnitRate.trim() === '' ? null : Number(draft.quotedUnitRate);
+    const uomConversionFactor = Number(draft.uomConversionFactor);
+    const taxRatePct = Number(draft.taxRatePct);
+    const lineTotalQuoted =
+      draft.lineTotalQuoted.trim() === '' ? null : Number(draft.lineTotalQuoted);
+    return (
+      quotedQty !== line.quotedQty ||
+      quotedUnitRate !== line.quotedUnitRate ||
+      uomConversionFactor !== line.uomConversionFactor ||
+      taxRatePct !== line.taxRatePct ||
+      lineTotalQuoted !== line.lineTotalQuoted
+    );
+  };
+
+  const handleJumpToFirstMismatch = () => {
+    const firstBad = activeQuote.lines.find((l) => !l.mathValid);
+    if (!firstBad) return;
+    setFocusedLineId(firstBad.id);
+    setFocusedHeaderField(null);
+    document.getElementById(`review-line-${firstBad.id}`)?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center',
+    });
+  };
+
   return (
     <div className="space-y-4">
       {/* Quote Selector & Verification Header */}
@@ -389,13 +435,20 @@ export function ExtractionReviewPane({
       )}
 
       {unresolvedMathCount > 0 && (
-        <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-md flex items-center justify-between gap-3">
+        <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs rounded-md flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
               <strong>Arithmetic Verification Gate:</strong> {unresolvedMathCount} line item(s) have a mismatch between printed total and <span className="font-mono">Qty × Rate</span>. Review and correct before verifying.
             </span>
           </div>
+          <button
+            type="button"
+            onClick={handleJumpToFirstMismatch}
+            className="px-2.5 py-1 text-xs font-medium bg-white border border-[#FECACA] text-[#DC2626] rounded hover:bg-red-50 shrink-0"
+          >
+            Jump to Mismatch
+          </button>
         </div>
       )}
 
@@ -703,13 +756,30 @@ export function ExtractionReviewPane({
           className="xl:col-span-5 space-y-4 disabled:opacity-75"
         >
           <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#0F172A]">
                 Commercial Header & Overheads
               </h3>
-              <span className="text-xs text-[#475569]">
-                Completeness: <strong className="font-mono">{Math.round(activeQuote.completenessRatio * 100)}%</strong>
-              </span>
+              <div className="flex items-center gap-2">
+                {savingId === 'header' ? (
+                  <span className="text-xs font-medium text-[#0F4C81]">Saving...</span>
+                ) : (
+                  isHeaderDirty &&
+                  !isQuoteLocked && (
+                    <button
+                      type="button"
+                      onClick={commitHeaderBlur}
+                      className="px-2.5 py-1 text-[11px] font-medium text-white bg-[#0F4C81] rounded hover:bg-[#0A365C]"
+                    >
+                      Save Header
+                    </button>
+                  )
+                )}
+                <span className="text-xs text-[#475569]">
+                  Completeness:{' '}
+                  <strong className="font-mono">{Math.round(activeQuote.completenessRatio * 100)}%</strong>
+                </span>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">
@@ -725,6 +795,7 @@ export function ExtractionReviewPane({
                   onChange={(e) =>
                     setHeaderDraft((d) => ({ ...d, freightCharges: e.target.value }))
                   }
+                  onKeyDown={commitOnEnter}
                   onBlur={commitHeaderBlur}
                   className="w-full px-2.5 py-1.5 border border-[#E2E8F0] rounded font-mono tabular-nums"
                 />
@@ -742,6 +813,7 @@ export function ExtractionReviewPane({
                   onChange={(e) =>
                     setHeaderDraft((d) => ({ ...d, packingForwarding: e.target.value }))
                   }
+                  onKeyDown={commitOnEnter}
                   onBlur={commitHeaderBlur}
                   className="w-full px-2.5 py-1.5 border border-[#E2E8F0] rounded font-mono tabular-nums"
                 />
@@ -757,6 +829,7 @@ export function ExtractionReviewPane({
                   onChange={(e) =>
                     setHeaderDraft((d) => ({ ...d, globalDiscount: e.target.value }))
                   }
+                  onKeyDown={commitOnEnter}
                   onBlur={commitHeaderBlur}
                   className="w-full px-2.5 py-1.5 border border-[#E2E8F0] rounded font-mono tabular-nums"
                 />
@@ -771,6 +844,7 @@ export function ExtractionReviewPane({
                   onChange={(e) =>
                     setHeaderDraft((d) => ({ ...d, leadTimeDays: e.target.value }))
                   }
+                  onKeyDown={commitOnEnter}
                   onBlur={commitHeaderBlur}
                   className="w-full px-2.5 py-1.5 border border-[#E2E8F0] rounded font-mono tabular-nums"
                 />
@@ -784,6 +858,7 @@ export function ExtractionReviewPane({
                   onChange={(e) =>
                     setHeaderDraft((d) => ({ ...d, paymentTerms: e.target.value }))
                   }
+                  onKeyDown={commitOnEnter}
                   onBlur={commitHeaderBlur}
                   className="w-full px-2.5 py-1.5 border border-[#E2E8F0] rounded"
                 />
@@ -801,6 +876,7 @@ export function ExtractionReviewPane({
                   onChange={(e) =>
                     setHeaderDraft((d) => ({ ...d, exchangeRateToRfq: e.target.value }))
                   }
+                  onKeyDown={commitOnEnter}
                   onBlur={commitHeaderBlur}
                   className="w-full px-2.5 py-1.5 border border-[#E2E8F0] rounded font-mono tabular-nums"
                 />
@@ -846,7 +922,7 @@ export function ExtractionReviewPane({
               <h3 className="font-display text-sm font-semibold text-[#0F172A]">
                 Extracted Line Items ({activeQuote.lines.length})
               </h3>
-              <span className="text-xs text-[#475569]">Edits commit on blur</span>
+              <span className="text-xs text-[#475569]">Press Enter or blur to save</span>
             </div>
 
             <div className="divide-y divide-[#E2E8F0] max-h-[480px] overflow-y-auto">
@@ -883,6 +959,7 @@ export function ExtractionReviewPane({
                 return (
                   <div
                     key={line.id}
+                    id={`review-line-${line.id}`}
                     onClick={() => {
                       setFocusedLineId(line.id);
                       setFocusedHeaderField(null);
@@ -1026,6 +1103,7 @@ export function ExtractionReviewPane({
                               [line.id]: { ...draft, uomConversionFactor: e.target.value },
                             }))
                           }
+                          onKeyDown={commitOnEnter}
                           onBlur={() => commitLineNumericBlur(line)}
                           title="Number of RFQ units per quoted UOM (e.g. 10 for Box of 10)"
                           className="w-full px-2 py-1 border border-[#E2E8F0] rounded font-mono tabular-nums text-right"
@@ -1045,6 +1123,7 @@ export function ExtractionReviewPane({
                               [line.id]: { ...draft, quotedQty: e.target.value },
                             }))
                           }
+                          onKeyDown={commitOnEnter}
                           onBlur={() => commitLineNumericBlur(line)}
                           className="w-full px-2 py-1 border border-[#E2E8F0] rounded font-mono tabular-nums text-right"
                         />
@@ -1063,6 +1142,7 @@ export function ExtractionReviewPane({
                               [line.id]: { ...draft, quotedUnitRate: e.target.value },
                             }))
                           }
+                          onKeyDown={commitOnEnter}
                           onBlur={() => commitLineNumericBlur(line)}
                           className="w-full px-2 py-1 border border-[#E2E8F0] rounded font-mono tabular-nums text-right"
                         />
@@ -1082,6 +1162,7 @@ export function ExtractionReviewPane({
                               [line.id]: { ...draft, taxRatePct: e.target.value },
                             }))
                           }
+                          onKeyDown={commitOnEnter}
                           onBlur={() => commitLineNumericBlur(line)}
                           className="w-full px-2 py-1 border border-[#E2E8F0] rounded font-mono tabular-nums text-right"
                         />
@@ -1100,12 +1181,13 @@ export function ExtractionReviewPane({
                               [line.id]: { ...draft, lineTotalQuoted: e.target.value },
                             }))
                           }
+                          onKeyDown={commitOnEnter}
                           onBlur={() => commitLineNumericBlur(line)}
                           className="w-full px-2 py-1 border border-[#E2E8F0] rounded font-mono tabular-nums text-right"
                         />
                       </div>
 
-                      <div className="col-span-4 pt-1 flex items-center justify-between text-[11px] text-[#475569]">
+                      <div className="col-span-4 pt-1 flex items-center justify-between gap-2 text-[11px] text-[#475569]">
                         <label className="flex items-center gap-1.5 cursor-pointer text-[#0F172A]">
                           <input
                             type="checkbox"
@@ -1117,8 +1199,19 @@ export function ExtractionReviewPane({
                           />
                           <span>ITC / VAT Creditable (excluded from Net Landed)</span>
                         </label>
-                        {savingId === line.id && (
+                        {savingId === line.id ? (
                           <span className="text-[#0F4C81] font-medium">Saving...</span>
+                        ) : (
+                          isLineDraftDirty(line) &&
+                          !isQuoteLocked && (
+                            <button
+                              type="button"
+                              onClick={() => commitLineNumericBlur(line)}
+                              className="px-2 py-0.5 text-[11px] font-medium text-white bg-[#0F4C81] rounded hover:bg-[#0A365C]"
+                            >
+                              Save Line
+                            </button>
+                          )
                         )}
                       </div>
                     </div>

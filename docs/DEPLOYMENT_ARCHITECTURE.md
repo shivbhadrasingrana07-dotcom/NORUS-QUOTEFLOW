@@ -3,7 +3,7 @@
 **Primary Reference Architecture:** Google Cloud Run + Cloud SQL for PostgreSQL 16 + S3-Compatible Private Object Storage (Cloudflare R2 or AWS S3) + Resend + Firebase Authentication  
 **Application Runtime:** Node.js `22 LTS` monolith (`Express 4` API + static Vite `dist/` SPA on single `PORT`, default `3000`)
 
-> **Important Repository Note:** The repository currently packages build/start directly via `package.json` (`npm run build && npm start`) and includes **no checked-in `Dockerfile`**. Deploy either with Google Cloud Buildpacks / Render / Railway Node native builders (`npm ci && npm run build`, start command `npm start`) or use the reference multi-stage container pattern in Section 4.
+> **Repository Packaging Note:** The repository supports both direct Node builders (`npm ci && npm run build`, start command `npm start`) and container builds via the checked-in multi-stage `Dockerfile` and `.dockerignore` (see Section 4).
 
 ---
 
@@ -87,34 +87,10 @@ Enforce separation automatically before every staging migration or preflight via
 
 ---
 
-## 4. Reference Build & Container Deployment Pattern (No `Dockerfile` Checked In)
+## 4. Checked-In Container Build & Deployment Pattern (`Dockerfile`)
 
-If deploying via container registry (Cloud Run, Fly.io, Render Docker), use a minimal Node 22 LTS container image (keep container stateless; do not store `/data` inside the image):
+The repository includes a hardened multi-stage `Dockerfile` (Node 22 LTS `node:22-alpine`, non-root `USER node`, production `HEALTHCHECK` against `/api/health`, and `.dockerignore` excluding local secrets, tests, docs, and ephemeral `/data`):
 
-```dockerfile
-FROM node:22-alpine AS build
-WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
-COPY . .
-RUN npm run build
-
-FROM node:22-alpine AS runtime
-WORKDIR /app
-ENV NODE_ENV=production
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts
-COPY --from=build /app/dist ./dist
-COPY server ./server
-COPY server.ts tsconfig.json ./
-COPY src/types.ts ./src/types.ts
-COPY src/db ./src/db
-COPY src/lib ./src/lib
-COPY drizzle ./drizzle
-COPY scripts ./scripts
-COPY firebase-applet-config.json metadata.json ./
-EXPOSE 3000
-CMD ["npm", "start"]
-```
-
-> **Note:** `scripts/` and `drizzle/` are copied alongside `src/db` so migration/maintenance jobs (`npm run db:migrate:schema`, `npm run ops:maintenance`, `npm run org:bootstrap-owner`) can execute from the same pinned release image as a Cloud Run Job or one-off operator task.
+- **Runtime artifacts copied into final image:** `dist/`, `server/`, `server.ts`, `tsconfig.json`, `src/types.ts`, `src/db/`, `src/lib/`, `drizzle/`, `scripts/`, `public/` (including `favicon.svg`), `firebase-applet-config.json`, and `metadata.json`.
+- **Crawl & Metadata Routes:** `GET /robots.txt` (allows public pages, disallows `/api/`, `/app`, `/login`, `/signup`, `/register`) and `GET /sitemap.xml` are served dynamically using the configured `APP_URL`.
+- **Job Parity:** `scripts/` and `drizzle/` are bundled alongside `src/db` so migration, maintenance, and owner bootstrap jobs (`npm run db:migrate:schema`, `npm run ops:maintenance`, `npm run org:bootstrap-owner`) run from the same pinned release image.

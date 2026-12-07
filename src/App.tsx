@@ -848,6 +848,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:bg-[#0F4C81] focus:text-white focus:rounded-md"
+      >
+        Skip to main content
+      </a>
       <Sidebar
         activeSection={activeSection}
         onNavigate={(section) => {
@@ -870,7 +876,7 @@ export default function App() {
         demoMode={demoMode}
       />
 
-      <main className="flex-1 min-w-0 pt-16 lg:pt-0">
+      <main id="main-content" className="flex-1 min-w-0 pt-16 lg:pt-0">
         {demoMode && (
           <div className="bg-[#FFFBEB] border-b border-[#FDE68A] px-4 sm:px-6 lg:px-8 py-2.5">
             <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
@@ -955,6 +961,10 @@ export default function App() {
               demoMode={demoMode}
               usageSummary={usageSummary}
               onOpenUsage={() => setActiveSection('organization')}
+              onViewRfqs={() => {
+                setActiveRfqId(null);
+                setActiveSection('rfqs');
+              }}
             />
           )}
 
@@ -1073,6 +1083,7 @@ export default function App() {
       {createModalOpen && (
         <RfqCreateModal
           suppliers={workspace.suppliers}
+          catalogItems={workspace.items}
           defaultCurrency={workspace.settings.defaultCurrency}
           onClose={() => setCreateModalOpen(false)}
           onCreate={handleCreateRfq}

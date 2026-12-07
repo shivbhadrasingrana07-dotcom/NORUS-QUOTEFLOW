@@ -219,6 +219,23 @@ export function ComparisonMatrixPane({
   const activeBlockReason =
     awardMode === 'package' ? packageBlockReason : splitBlockReason;
 
+  // Full-BOM target / last-paid benchmark variance for current mode
+  let benchmarkTotal = 0;
+  let benchmarkCoveredCount = 0;
+  for (const item of rfq.items) {
+    const bp = getLastPaidPrice(item);
+    if (bp !== null && bp > 0) {
+      benchmarkTotal += bp * item.quantity;
+      benchmarkCoveredCount += 1;
+    }
+  }
+  const hasFullBenchmark = benchmarkCoveredCount === rfq.items.length && benchmarkTotal > 0;
+  const activeSelectionLanded =
+    awardMode === 'split' ? splitTotalLanded : activePackageQuote.totalLandedCost;
+  const benchmarkVariancePct = hasFullBenchmark
+    ? ((activeSelectionLanded - benchmarkTotal) / benchmarkTotal) * 100
+    : null;
+
   const handleRecommendClick = () => {
     if (activeBlockReason) return;
     if (awardMode === 'package') {
@@ -337,6 +354,33 @@ export function ComparisonMatrixPane({
         </div>
       )}
 
+      {hasFullBenchmark && benchmarkVariancePct !== null && (
+        <div className="px-4 py-2.5 bg-white border border-[#E2E8F0] rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-[#475569]">
+            <span className="font-medium text-[#0F172A]">Benchmark Reference:</span>{' '}
+            Full BOM target / last-paid baseline is{' '}
+            <span className="font-mono tabular-nums font-semibold text-[#0F172A]">
+              {formatMoney(benchmarkTotal, rfq.currency)}
+            </span>
+          </div>
+          <div className="font-mono tabular-nums">
+            {awardMode === 'split' ? 'Split Selection' : 'Selected Package'}:{' '}
+            <span className="font-semibold text-[#0F172A]">
+              {formatMoney(activeSelectionLanded, rfq.currency)}
+            </span>{' '}
+            <span
+              className={
+                benchmarkVariancePct <= 0
+                  ? 'text-[#059669] font-semibold'
+                  : 'text-[#DC2626] font-semibold'
+              }
+            >
+              ({formatPct(benchmarkVariancePct)} vs Benchmark)
+            </span>
+          </div>
+        </div>
+      )}
+
       {!l1Eligible && (
         <div className="p-3 bg-[#FFFBEB] border border-[#FDE68A] text-[#92400E] text-xs rounded-md flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
@@ -387,7 +431,15 @@ export function ComparisonMatrixPane({
                   return (
                     <th
                       key={q.id}
+                      tabIndex={awardMode === 'package' ? 0 : undefined}
+                      aria-selected={awardMode === 'package' ? isSelectedPkg : undefined}
                       onClick={() => awardMode === 'package' && setSelectedPackageQuoteId(q.id)}
+                      onKeyDown={(e) => {
+                        if (awardMode === 'package' && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          setSelectedPackageQuoteId(q.id);
+                        }
+                      }}
                       className={`py-3 px-4 min-w-[235px] border-r border-[#E2E8F0] last:border-r-0 align-top transition-colors ${
                         awardMode === 'package' ? 'cursor-pointer' : ''
                       } ${isSelectedPkg ? 'bg-[#0F4C81]/5' : ''}`}

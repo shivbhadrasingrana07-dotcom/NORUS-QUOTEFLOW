@@ -17,6 +17,15 @@
     font-family: var(--font-display);
   }
 
+  h1, h2 {
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 2px solid #0F4C81;
+    outline-offset: 2px;
+  }
+
   .font-mono, .tabular-nums {
     font-variant-numeric: tabular-nums;
   }

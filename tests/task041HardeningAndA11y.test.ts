@@ -328,5 +328,35 @@ test('frontend ErrorBoundary and keyboard/ARIA accessibility contracts hold', ()
   );
   assert.ok(authTsx.includes('htmlFor="auth-login-email"'));
   assert.ok(authTsx.includes('role="alert"'));
+  assert.ok(authTsx.includes('aria-pressed={showPassword}'));
+
+  const appTsx = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(appTsx.includes('href="#main-content"'));
+  assert.ok(appTsx.includes('id="main-content"'));
+
+  const publicLayoutTsx = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/public/PublicLayout.tsx'),
+    'utf8'
+  );
+  assert.ok(publicLayoutTsx.includes('href="#main-content"'));
+  assert.ok(publicLayoutTsx.includes('id="main-content"'));
+});
+
+test('container packaging assets (Dockerfile, .dockerignore, favicon) follow production hardening', () => {
+  const dockerfile = fs.readFileSync(path.resolve(process.cwd(), 'Dockerfile'), 'utf8');
+  assert.ok(dockerfile.includes('NODE_ENV=production'));
+  assert.ok(dockerfile.includes('npm ci --omit=dev --ignore-scripts'));
+  assert.ok(dockerfile.includes('USER node'));
+  assert.ok(dockerfile.includes('HEALTHCHECK'));
+
+  const dockerignore = fs.readFileSync(path.resolve(process.cwd(), '.dockerignore'), 'utf8');
+  assert.ok(dockerignore.includes('.env'));
+  assert.ok(dockerignore.includes('node_modules'));
+
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), 'public/favicon.svg')),
+    true,
+    'public/favicon.svg must exist for production branding'
+  );
 });
 

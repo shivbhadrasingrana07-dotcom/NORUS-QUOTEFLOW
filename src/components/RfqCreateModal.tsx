@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ClipboardPaste, Plus, Trash2, X } from 'lucide-react';
-import { Supplier } from '../types.ts';
+import { CatalogItem, Supplier } from '../types.ts';
 
 interface RfqCreateModalProps {
   suppliers: Supplier[];
+  catalogItems?: CatalogItem[];
   defaultCurrency: 'INR' | 'USD' | 'GBP' | 'EUR';
   onClose: () => void;
   onCreate: (payload: {
@@ -25,6 +26,7 @@ interface RfqCreateModalProps {
 
 export function RfqCreateModal({
   suppliers,
+  catalogItems = [],
   defaultCurrency,
   onClose,
   onCreate,
@@ -99,12 +101,39 @@ export function RfqCreateModal({
     setPasteText('');
   };
 
+  const handleAddFromCatalog = (catalogId: string) => {
+    if (!catalogId) return;
+    const cat = catalogItems.find((c) => c.id === catalogId);
+    if (!cat) return;
+    const newRow = {
+      skuCode: cat.skuCode,
+      description: cat.name,
+      quantity: 100,
+      uom: cat.defaultUom || 'pcs',
+      targetUnitPrice:
+        cat.lastAwardedUnitPrice !== null &&
+        (!cat.lastAwardedCurrency || cat.lastAwardedCurrency === currency)
+          ? String(cat.lastAwardedUnitPrice)
+          : '',
+    };
+    setItems((prev) => {
+      if (prev.length === 1 && !prev[0].description.trim() && !prev[0].skuCode.trim()) {
+        return [newRow];
+      }
+      return [...prev, newRow];
+    });
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     const validItems = items.filter((it) => it.description.trim().length > 0);
     if (!title.trim() || validItems.length === 0) {
       setError('Enter an RFQ title and at least one line item description.');
+      return;
+    }
+    if (validItems.some((it) => !Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0)) {
+      setError('All RFQ line item quantities must be greater than zero.');
       return;
     }
 
@@ -277,11 +306,27 @@ export function RfqCreateModal({
 
           {/* BOM Line Items */}
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <div className="text-xs font-medium text-[#475569]">
                 RFQ Line Items ({items.length})
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {catalogItems.length > 0 && (
+                  <select
+                    aria-label="Add item from catalog"
+                    value=""
+                    onChange={(e) => handleAddFromCatalog(e.target.value)}
+                    className="px-2.5 py-1 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-md hover:bg-[#F8FAFC] max-w-[220px]"
+                  >
+                    <option value="">+ Add from Item Catalog...</option>
+                    {catalogItems.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.skuCode ? `${cat.skuCode} — ` : ''}
+                        {cat.name.slice(0, 40)}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={() => setPasteBoxOpen((v) => !v)}

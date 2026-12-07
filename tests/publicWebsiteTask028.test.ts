@@ -353,4 +353,27 @@ describe('Task 028: Owned Commercial Website, Lead Capture & Trust Pages', () =>
     );
     assert.match(securityHtml, /not.*currently hold SOC 2 Type II/is);
   });
+
+  it('serves /robots.txt and /sitemap.xml with public route indexing and internal route disallows', async () => {
+    const srv = await startIntegratedTestServer({ demoMode: true });
+    cleanups.push(() => srv.close());
+
+    const robotsRes = await fetch(`${srv.baseUrl}/robots.txt`);
+    assert.equal(robotsRes.status, 200);
+    assert.match(robotsRes.headers.get('content-type') || '', /text\/plain/i);
+    const robotsText = await robotsRes.text();
+    assert.match(robotsText, /User-agent:\s*\*/i);
+    assert.match(robotsText, /Disallow:\s*\/api\//i);
+    assert.match(robotsText, /Disallow:\s*\/app/i);
+    assert.match(robotsText, /Sitemap:\s*https?:\/\/.+\/sitemap\.xml/i);
+
+    const sitemapRes = await fetch(`${srv.baseUrl}/sitemap.xml`);
+    assert.equal(sitemapRes.status, 200);
+    assert.match(sitemapRes.headers.get('content-type') || '', /application\/xml/i);
+    const sitemapXml = await sitemapRes.text();
+    for (const route of ['/product', '/features', '/pricing', '/demo', '/contact', '/security']) {
+      assert.ok(sitemapXml.includes(route), `sitemap.xml should include ${route}`);
+    }
+    assert.equal(sitemapXml.includes('/api/'), false);
+  });
 });

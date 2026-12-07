@@ -1089,6 +1089,53 @@ export async function createApp(options: AppOptions = {}) {
     res.status(report.status === 'ready' ? 200 : 503).json(report);
   });
 
+  // Public SEO crawling routes
+  app.get('/robots.txt', (req, res) => {
+    const baseUrl = getAppBaseUrl(req);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /api/',
+        'Disallow: /app',
+        'Disallow: /login',
+        'Disallow: /signup',
+        'Disallow: /register',
+        `Sitemap: ${baseUrl}/sitemap.xml`,
+        '',
+      ].join('\n')
+    );
+  });
+
+  app.get('/sitemap.xml', (req, res) => {
+    const baseUrl = getAppBaseUrl(req);
+    const publicPaths = [
+      '/',
+      '/product',
+      '/features',
+      '/pricing',
+      '/demo',
+      '/contact',
+      '/privacy',
+      '/terms',
+      '/refund-policy',
+      '/security',
+    ];
+    const urlsXml = publicPaths
+      .map(
+        (routePath) =>
+          `  <url><loc>${baseUrl}${routePath === '/' ? '' : routePath}</loc><changefreq>weekly</changefreq></url>`
+      )
+      .join('\n');
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(
+      `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urlsXml}\n</urlset>\n`
+    );
+  });
+
   // Disabled Demo Role Switcher
   app.all('/api/demo/switch-persona', (_req, res) => {
     res.status(410).json({

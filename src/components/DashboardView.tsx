@@ -1,9 +1,11 @@
+import { useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Clock,
   FilePlus2,
+  Search,
   Sparkles,
 } from 'lucide-react';
 import { AwardDecision, OrganizationUsageSummary, Quotation, Rfq, Supplier } from '../types.ts';
@@ -18,6 +20,7 @@ interface DashboardViewProps {
   awards: AwardDecision[];
   defaultCurrency: string;
   onOpenRfq: (rfqId: string, tab?: 'overview' | 'upload' | 'review' | 'compare' | 'approval', quoteId?: string) => void;
+  onViewRfqs?: () => void;
   onNewRfq: () => void;
   onLoadSample: () => Promise<void>;
   loadingSample: boolean;
@@ -33,6 +36,7 @@ export function DashboardView({
   awards,
   defaultCurrency,
   onOpenRfq,
+  onViewRfqs,
   onNewRfq,
   onLoadSample,
   loadingSample,
@@ -40,12 +44,19 @@ export function DashboardView({
   usageSummary = null,
   onOpenUsage,
 }: DashboardViewProps) {
+  const [rfqQuery, setRfqQuery] = useState('');
   const usageThresholds = !demoMode ? computeUsageThresholds(usageSummary) : null;
   const activeRfqs = rfqs.filter((r) => r.status !== 'closed' && r.status !== 'awarded');
   const quotesPendingReview = quotations.filter((q) => !q.isVerified);
   const pendingApprovals = awards.filter((a) => a.approvalStatus === 'pending');
 
   const evaluatedSavings = computeEvaluatedSavings(rfqs, quotations);
+
+  const filteredRecentRfqs = rfqs.filter((r) => {
+    const q = rfqQuery.trim().toLowerCase();
+    if (!q) return true;
+    return r.rfqNumber.toLowerCase().includes(q) || r.title.toLowerCase().includes(q);
+  });
 
   const getSupplierName = (id: string) =>
     suppliers.find((s) => s.id === id)?.name || 'Unknown Supplier';
@@ -81,33 +92,68 @@ export function DashboardView({
 
       {/* Top KPI Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#E2E8F0] rounded-lg p-4">
-          <div className="text-xs font-medium text-[#475569]">Active RFQs</div>
+        <button
+          type="button"
+          onClick={() => {
+            if (onViewRfqs) {
+              onViewRfqs();
+            } else if (activeRfqs[0]) {
+              onOpenRfq(activeRfqs[0].id, 'overview');
+            }
+          }}
+          className="text-left bg-white border border-[#E2E8F0] hover:border-[#0F4C81]/50 hover:bg-[#F8FAFC]/60 rounded-lg p-4 transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-[#475569]">Active RFQs</div>
+            <ArrowRight className="w-3.5 h-3.5 text-[#94A3B8]" />
+          </div>
           <div className="font-mono tabular-nums text-2xl font-bold text-[#0F172A] mt-1.5">
             {activeRfqs.length}
           </div>
           <div className="text-xs text-[#475569] mt-1">
             {rfqs.length} total · {rfqs.filter((r) => r.status === 'awarded').length} awarded
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white border border-[#E2E8F0] rounded-lg p-4">
-          <div className="text-xs font-medium text-[#475569]">Quotes Pending Verification</div>
+        <button
+          type="button"
+          disabled={quotesPendingReview.length === 0}
+          onClick={() => {
+            const first = quotesPendingReview[0];
+            if (first) onOpenRfq(first.rfqId, 'review', first.id);
+          }}
+          className="text-left bg-white border border-[#E2E8F0] enabled:hover:border-[#D97706]/60 enabled:hover:bg-[#FFFBEB]/30 disabled:cursor-default rounded-lg p-4 transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-[#475569]">Quotes Pending Verification</div>
+            {quotesPendingReview.length > 0 && <ArrowRight className="w-3.5 h-3.5 text-[#D97706]" />}
+          </div>
           <div className="font-mono tabular-nums text-2xl font-bold text-[#D97706] mt-1.5">
             {quotesPendingReview.length}
           </div>
           <div className="text-xs text-[#475569] mt-1">
             {quotations.filter((q) => q.lines.some((l) => !l.mathValid)).length} with math mismatch
           </div>
-        </div>
+        </button>
 
-        <div className="bg-white border border-[#E2E8F0] rounded-lg p-4">
-          <div className="text-xs font-medium text-[#475569]">Pending Approvals</div>
+        <button
+          type="button"
+          disabled={pendingApprovals.length === 0}
+          onClick={() => {
+            const first = pendingApprovals[0];
+            if (first) onOpenRfq(first.rfqId, 'approval');
+          }}
+          className="text-left bg-white border border-[#E2E8F0] enabled:hover:border-[#0F4C81]/50 enabled:hover:bg-[#F8FAFC]/60 disabled:cursor-default rounded-lg p-4 transition-colors"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-[#475569]">Pending Approvals</div>
+            {pendingApprovals.length > 0 && <ArrowRight className="w-3.5 h-3.5 text-[#0F4C81]" />}
+          </div>
           <div className="font-mono tabular-nums text-2xl font-bold text-[#0F172A] mt-1.5">
             {pendingApprovals.length}
           </div>
           <div className="text-xs text-[#475569] mt-1">Awaiting MD / approver sign-off</div>
-        </div>
+        </button>
 
         <div className="bg-white border border-[#E2E8F0] rounded-lg p-4">
           <div className="text-xs font-medium text-[#475569]">Evaluated Savings (L1 vs Mean)</div>
@@ -307,11 +353,26 @@ export function DashboardView({
 
       {/* Recent RFQs Table */}
       <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
-          <h2 className="font-display text-base font-semibold text-[#0F172A]">
-            Recent RFQs & Comparison Matrix
-          </h2>
-          <span className="text-xs text-[#475569]">Click any RFQ to inspect quotes or compare landed cost</span>
+        <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-[#0F172A]">
+              Recent RFQs & Comparison Matrix
+            </h2>
+            <span className="text-xs text-[#475569]">Click any RFQ to inspect quotes or compare landed cost</span>
+          </div>
+          {rfqs.length > 3 && (
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 text-[#475569] absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                aria-label="Filter recent RFQs"
+                value={rfqQuery}
+                onChange={(e) => setRfqQuery(e.target.value)}
+                placeholder="Filter RFQ # or title..."
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-md"
+              />
+            </div>
+          )}
         </div>
 
         {rfqs.length === 0 ? (
@@ -356,7 +417,14 @@ export function DashboardView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] text-sm">
-                {rfqs.map((rfq) => {
+                {filteredRecentRfqs.length === 0 ? (
+                  <tr>
+                    <td colSpan={8} className="py-6 px-4 text-center text-xs text-[#475569]">
+                      No RFQs match "{rfqQuery}".
+                    </td>
+                  </tr>
+                ) : (
+                  filteredRecentRfqs.map((rfq) => {
                   const rQuotes = quotations.filter((q) => q.rfqId === rfq.id);
                   const ranked = rankQuotations(rQuotes, 'landed', rfq);
                   const l1 = ranked.find((r) => r.rankIndex === 1);
@@ -422,7 +490,7 @@ export function DashboardView({
                       </td>
                     </tr>
                   );
-                })}
+                }))}
               </tbody>
             </table>
           </div>

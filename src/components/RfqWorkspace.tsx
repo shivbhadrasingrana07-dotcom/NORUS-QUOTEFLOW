@@ -139,6 +139,7 @@ export function RfqWorkspace({
   );
   const [uploadMode, setUploadMode] = useState<'file' | 'email'>('file');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [dragOverFile, setDragOverFile] = useState(false);
   const [rawEmailText, setRawEmailText] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -240,10 +241,51 @@ export function RfqWorkspace({
     .map((it) => `${it.lineNo}. ${it.description} — Qty: ${it.quantity} ${it.uom}`)
     .join('\n')}\n\nPlease mention GST %, Freight, P&F, Lead Time & Payment Terms clearly.`;
 
-  const handleCopyInvite = () => {
-    navigator.clipboard.writeText(whatsappInviteText);
+  const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+  const MAX_EMAIL_CHARS = 120_000;
+
+  const handleCopyInvite = async () => {
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(whatsappInviteText);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      const ta = document.createElement('textarea');
+      ta.value = whatsappInviteText;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
     setCopiedInvite(true);
     setTimeout(() => setCopiedInvite(false), 2000);
+  };
+
+  const handleFilePick = (file: File | null) => {
+    setUploadError(null);
+    if (!file) {
+      setSelectedFile(null);
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setSelectedFile(null);
+      setUploadError(
+        `File "${file.name}" exceeds the 25 MB limit (${Math.round(file.size / (1024 * 1024))} MB).`
+      );
+      return;
+    }
+    setSelectedFile(file);
   };
 
   const extractionBlockedByUnverifiedEmail = !demoMode && !emailVerified;
@@ -265,8 +307,16 @@ export function RfqWorkspace({
       setUploadError('Select a PDF, Excel (.xlsx/.csv), or Image (.png/.jpg) file.');
       return;
     }
+    if (uploadMode === 'file' && selectedFile && selectedFile.size > MAX_UPLOAD_BYTES) {
+      setUploadError('Selected quotation document exceeds the 25 MB maximum upload limit.');
+      return;
+    }
     if (uploadMode === 'email' && !rawEmailText.trim()) {
       setUploadError('Paste the supplier quotation email or WhatsApp text.');
+      return;
+    }
+    if (uploadMode === 'email' && rawEmailText.trim().length > MAX_EMAIL_CHARS) {
+      setUploadError('Pasted text exceeds the 120,000 character limit. Trim signatures or thread history.');
       return;
     }
 
@@ -648,17 +698,27 @@ export function RfqWorkspace({
 
           {/* WhatsApp / Email Quick Share */}
           <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h3 className="font-display text-sm font-semibold text-[#0F172A]">
                 Zero-Login Supplier Invite
               </h3>
-              <button
-                onClick={handleCopyInvite}
-                className="px-2.5 py-1 text-xs font-medium text-[#0F4C81] bg-[#0F4C81]/10 rounded flex items-center gap-1"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>{copiedInvite ? 'Copied' : 'Copy Text'}</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <a
+                  href={`mailto:?subject=${encodeURIComponent(`RFQ ${rfq.rfqNumber}: ${rfq.title}`)}&body=${encodeURIComponent(whatsappInviteText)}`}
+                  className="px-2.5 py-1 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded hover:bg-[#F8FAFC] flex items-center gap-1"
+                >
+                  <Mail className="w-3.5 h-3.5 text-[#0F4C81]" />
+                  <span>Open Email</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyInvite()}
+                  className="px-2.5 py-1 text-xs font-medium text-[#0F4C81] bg-[#0F4C81]/10 rounded hover:bg-[#0F4C81]/15 flex items-center gap-1"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedInvite ? 'Copied' : 'Copy Text'}</span>
+                </button>
+              </div>
             </div>
             <p className="text-xs text-[#475569]">
               Suppliers reply via WhatsApp, email, PDF, or Excel—no portal account required.
@@ -806,22 +866,53 @@ export function RfqWorkspace({
             </div>
 
             {uploadMode === 'file' ? (
-              <label className="block border-2 border-dashed border-[#CBD5E1] hover:border-[#0F4C81] rounded-lg p-6 text-center cursor-pointer bg-[#F8FAFC] transition-colors">
+              <label
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverFile(true);
+                }}
+                onDragLeave={() => setDragOverFile(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverFile(false);
+                  const dropped = e.dataTransfer.files?.[0] || null;
+                  handleFilePick(dropped);
+                }}
+                className={`block border-2 border-dashed rounded-lg p-6 text-center cursor-pointer transition-colors ${
+                  dragOverFile
+                    ? 'border-[#0F4C81] bg-[#0F4C81]/5'
+                    : 'border-[#CBD5E1] hover:border-[#0F4C81] bg-[#F8FAFC]'
+                }`}
+              >
                 <input
                   type="file"
                   accept=".pdf,.xlsx,.xls,.csv,.png,.jpg,.jpeg,.webp"
-                  onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                  onChange={(e) => handleFilePick(e.target.files?.[0] || null)}
                   className="hidden"
                 />
                 <Upload className="w-6 h-6 text-[#0F4C81] mx-auto mb-2" />
                 {selectedFile ? (
-                  <div className="text-xs font-medium text-[#0F172A] font-mono">
-                    {selectedFile.name} ({Math.round(selectedFile.size / 1024)} KB)
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-[#0F172A] font-mono break-all">
+                      {selectedFile.name} ({Math.max(1, Math.round(selectedFile.size / 1024))} KB)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setSelectedFile(null);
+                        setUploadError(null);
+                      }}
+                      className="text-[11px] font-medium text-[#DC2626] hover:underline"
+                    >
+                      Remove file
+                    </button>
                   </div>
                 ) : (
                   <>
                     <div className="text-xs font-medium text-[#0F172A]">
-                      Click to choose quotation document
+                      Drop file here or click to choose quotation document
                     </div>
                     <div className="text-[11px] text-[#475569] mt-1">
                       Supports PDF, XLSX, CSV, text-table XLS, PNG, JPG up to 25 MB (save binary .xls as .xlsx)
@@ -840,6 +931,13 @@ export function RfqWorkspace({
                   }
                   className="w-full p-3 text-xs font-mono border border-[#E2E8F0] rounded-md"
                 />
+                <div
+                  className={`mt-1 text-[11px] font-mono tabular-nums text-right ${
+                    rawEmailText.trim().length > MAX_EMAIL_CHARS ? 'text-[#DC2626] font-semibold' : 'text-[#475569]'
+                  }`}
+                >
+                  {rawEmailText.length.toLocaleString('en-US')} / {MAX_EMAIL_CHARS.toLocaleString('en-US')} chars
+                </div>
               </div>
             )}
 

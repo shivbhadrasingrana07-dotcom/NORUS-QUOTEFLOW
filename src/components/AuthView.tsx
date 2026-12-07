@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
-import { ArrowRight, CheckCircle2, KeyRound, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Eye, EyeOff, KeyRound, Mail, ShieldCheck } from 'lucide-react';
 import { acceptInvitationWithAuthenticatedSession } from '../lib/authInvitationUi.ts';
 import { auth, googleAuthProvider } from '../lib/firebase.ts';
 import type { AuthStatePayload } from '../types.ts';
@@ -32,6 +32,7 @@ export function AuthView({
   const [organizationName, setOrganizationName] = useState('');
   const [resetToken, setResetToken] = useState(initialResetToken || '');
   const [inviteToken, setInviteToken] = useState(initialInviteToken || '');
+  const [showPassword, setShowPassword] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -456,15 +457,26 @@ export function AuthView({
                   Forgot password?
                 </button>
               </div>
-              <input
-                id="auth-login-password"
-                type="password"
-                required
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-[#E2E8F0] rounded-lg"
-              />
+              <div className="relative">
+                <input
+                  id="auth-login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-3 pr-10 py-2 text-sm border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#0F4C81]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#475569] hover:text-[#0F172A] rounded"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
             <button
               type="submit"
@@ -542,15 +554,39 @@ export function AuthView({
               <label htmlFor="auth-register-password" className="block font-medium text-[#475569] mb-1">
                 Password * (8+ chars, letter + number)
               </label>
-              <input
-                id="auth-register-password"
-                type="password"
-                required
-                autoComplete="new-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-[#E2E8F0] rounded-lg"
-              />
+              <div className="relative">
+                <input
+                  id="auth-register-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-3 pr-10 py-2 text-sm border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#0F4C81]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#475569] hover:text-[#0F172A] rounded"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {password.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                  <span className={password.length >= 8 ? 'text-[#059669] font-medium' : 'text-[#475569]'}>
+                    {password.length >= 8 ? '✓' : '•'} 8+ chars
+                  </span>
+                  <span className={/[A-Za-z]/.test(password) ? 'text-[#059669] font-medium' : 'text-[#475569]'}>
+                    {/[A-Za-z]/.test(password) ? '✓' : '•'} Letter
+                  </span>
+                  <span className={/\d/.test(password) ? 'text-[#059669] font-medium' : 'text-[#475569]'}>
+                    {/\d/.test(password) ? '✓' : '•'} Number
+                  </span>
+                </div>
+              )}
             </div>
             <button
               type="submit"
@@ -624,14 +660,38 @@ export function AuthView({
               <label htmlFor="auth-reset-password" className="block font-medium text-[#475569] mb-1">
                 New Password (8+ chars, letter + number)
               </label>
-              <input
-                id="auth-reset-password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-[#E2E8F0] rounded-lg"
-              />
+              <div className="relative">
+                <input
+                  id="auth-reset-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full pl-3 pr-10 py-2 text-sm border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#0F4C81]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#475569] hover:text-[#0F172A] rounded"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              {password.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                  <span className={password.length >= 8 ? 'text-[#059669] font-medium' : 'text-[#475569]'}>
+                    {password.length >= 8 ? '✓' : '•'} 8+ chars
+                  </span>
+                  <span className={/[A-Za-z]/.test(password) ? 'text-[#059669] font-medium' : 'text-[#475569]'}>
+                    {/[A-Za-z]/.test(password) ? '✓' : '•'} Letter
+                  </span>
+                  <span className={/\d/.test(password) ? 'text-[#059669] font-medium' : 'text-[#475569]'}>
+                    {/\d/.test(password) ? '✓' : '•'} Number
+                  </span>
+                </div>
+              )}
             </div>
             <button
               type="submit"
