@@ -1,0 +1,165 @@
+{
+  "product": "NORUS QUOTEFLOW",
+  "baselineCommit": "a999193c62a81a2cf05581ef1fa541070b2622b8",
+  "gitPresentInWorkspace": false,
+  "archiveFile": "norus-quoteflow-phase2-handoff.zip",
+  "archiveBytes": 200617,
+  "archiveSha256": "2611ffb4f44673b3e11ef01242b63a1a9596674e98d09aa96b8e492053cba352",
+  "totalChangedFiles": 19,
+  "newFiles": 0,
+  "deletedFiles": 0,
+  "files": [
+    {
+      "path": ".env.example",
+      "action": "replace",
+      "category": "config",
+      "bytes": 4807,
+      "sha256": "7621e994ab178895c6d841a776db0d7a6d07cb0e9800ff558a9726738123437d",
+      "summary": "Documented Phase 2 CSP_MODE, COOKIE_SAMESITE, SQL pool/timeout/PgBouncer, MAINTENANCE_WEBHOOK_TOKEN, and AI token/PDF/retry env controls."
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "action": "replace",
+      "category": "ci",
+      "bytes": 19952,
+      "sha256": "b032d4549b5d36353240ba40a7b1b52998646ba7cb91806287ac4230f9bc161b",
+      "summary": "Added --include=dev to npm ci and Playwright --no-save installs across verify, browser-e2e, and prod-csp-pg-e2e so Vite remains available under NODE_ENV=production."
+    },
+    {
+      "path": "Dockerfile",
+      "action": "replace",
+      "category": "packaging",
+      "bytes": 992,
+      "sha256": "73851c4b57b37ecd78c28f2ebc82f5e5d4c66ec8d6eb897ee11106f8845773de",
+      "summary": "Added --include=dev to Stage 1 build npm ci while preserving Stage 2 runtime --omit=dev with non-root node user."
+    },
+    {
+      "path": "package.json",
+      "action": "replace",
+      "category": "dependencies",
+      "bytes": 1680,
+      "sha256": "3fb02b44acbcf26bcb2f1c60fa3ef0e16798bdbb207ab6694234552277e25397",
+      "summary": "Moved build/typecheck packages (vite, @vitejs/plugin-react, @tailwindcss/vite, drizzle-kit, @types/multer, @types/pg) to devDependencies; kept tsx in dependencies."
+    },
+    {
+      "path": "package-lock.json",
+      "action": "replace",
+      "category": "dependencies",
+      "bytes": 203222,
+      "sha256": "f001f458ab059b116ed760b5f443ec26e9d08843c962c749569da6f095fe6f3b",
+      "summary": "Synced lockfile with package.json dependency split while retaining patched dompurify@3.5.1 and websocket-driver@0.8.3."
+    },
+    {
+      "path": "bun.lock",
+      "action": "replace",
+      "category": "dependencies",
+      "bytes": 136613,
+      "sha256": "54145003d7c1b0b12a726c820a3111dcdf849cd67c72dbf442e982ad2ae3050b",
+      "summary": "Synced Bun workspace dependency and devDependency sections with package.json."
+    },
+    {
+      "path": "docs/ENVIRONMENT_VARIABLES.md",
+      "action": "replace",
+      "category": "docs",
+      "bytes": 10271,
+      "sha256": "b2fb73e534573c603c96c088173fbe65b464d241d95cc0a2385a8ffa459db63b",
+      "summary": "Documented Phase 2 CSP, cookie, pool bounds/clamping (>50 -> 50), PgBouncer compatibility, maintenance webhook, and AI cap variables."
+    },
+    {
+      "path": "scripts/run-maintenance.ts",
+      "action": "replace",
+      "category": "ops",
+      "bytes": 1933,
+      "sha256": "7eac2e56a6f7d1bcf1a9312bdbea102e0f00dd143a621a58d9d6dc7398ff9be4",
+      "summary": "Added PostgreSQL advisory lockPool, MAINTENANCE_BATCH_SIZE env support, redacted errors, and structured ops_maintenance_cli_* telemetry."
+    },
+    {
+      "path": "server.ts",
+      "action": "replace",
+      "category": "backend",
+      "bytes": 112966,
+      "sha256": "23ffdc1bf055452e8cf78bc7068341075658be9a5dd5a28fbc670dd6c20810f7",
+      "summary": "Dynamic dev-only Vite import, production CSP enforce default, non-prod safe MAINTENANCE_WEBHOOK_TOKEN guard, pre-quota PDF page check, and fail-closed POST /api/ops/maintenance."
+    },
+    {
+      "path": "server/security.ts",
+      "action": "replace",
+      "category": "security",
+      "bytes": 10493,
+      "sha256": "78243edffbf04f98179f3a2fb8473ac59723b08c71e906dcc8616c1568b67fec",
+      "summary": "Added resolveCspMode (prod default enforce), resolveCookieSameSite (default Lax), resolveMaintenanceWebhookToken, and verifyBearerSecret."
+    },
+    {
+      "path": "server/stagingPreflight.ts",
+      "action": "replace",
+      "category": "preflight",
+      "bytes": 36936,
+      "sha256": "2104953f4bb991e6c3b39b2856f1a1b6c3c4824b69e47e6275eaf764d4a2e031",
+      "summary": "Updated CSP_MODE and COOKIE_SAMESITE preflight checks to treat unset production values as enforced CSP and SameSite=Lax; Secure PASS."
+    },
+    {
+      "path": "server/usagePolicy.ts",
+      "action": "replace",
+      "category": "ai-cost",
+      "bytes": 26214,
+      "sha256": "ff2b8df708d905cc6426a5e6f5a0e44a03d8cd4eb2bbb0d03f1d697b7807e3ec",
+      "summary": "Added bounded AI_MAX_OUTPUT_TOKENS, AI_MAX_PDF_PAGES, and AI_MAX_RETRIES resolvers."
+    },
+    {
+      "path": "server/geminiExtractor.ts",
+      "action": "replace",
+      "category": "ai-cost",
+      "bytes": 32700,
+      "sha256": "03e8fc7f9ad1dea09700d9ed4733a00821b52dc3dd0af4e1e761c0704160b3c7",
+      "summary": "Enforced maxOutputTokens, PDF page limit pre-check (estimatePdfPageCount/validatePdfPageLimit), and bounded retry count."
+    },
+    {
+      "path": "src/db/index.ts",
+      "action": "replace",
+      "category": "database",
+      "bytes": 7868,
+      "sha256": "a220269bb3b164fd320def43079d14f2253883042e7d70b62c0c8c3d037ab843",
+      "summary": "Added bounded pg.Pool configuration (max, idleTimeoutMillis, connectionTimeoutMillis, query_timeout, statement_timeout), >50 SQL_POOL_MAX clamping, and Neon -pooler detection."
+    },
+    {
+      "path": "tests/stabilizationUnit.test.ts",
+      "action": "replace",
+      "category": "tests",
+      "bytes": 61837,
+      "sha256": "bb20964ad278e616caf3a604847af69cf031e04fc6afbe99c65c8cd0e73e294b",
+      "summary": "Added Phase 2 unit assertions for CSP, cookies, maintenance webhook token, pool config, and SQL_POOL_MAX=2408 clamping."
+    },
+    {
+      "path": "tests/task039StagingReadiness.test.ts",
+      "action": "replace",
+      "category": "tests",
+      "bytes": 17064,
+      "sha256": "66876bdb6eb7d1442ade95cd1ee54a854348c5d26d9896bb84cff6e4fd89da98",
+      "summary": "Updated preflight assertions for Phase 2 CSP_MODE and COOKIE_SAMESITE defaults."
+    },
+    {
+      "path": "tests/extractionValidation.test.ts",
+      "action": "replace",
+      "category": "tests",
+      "bytes": 32388,
+      "sha256": "d76e1dd98ebfd9391c725cec62c3cd614bb6b3f92546014c45e444da2e5275c0",
+      "summary": "Added tests for AI_MAX_OUTPUT_TOKENS, AI_MAX_PDF_PAGES, AI_MAX_RETRIES, and PDF page limit enforcement."
+    },
+    {
+      "path": "tests/opsAndMonitoring.test.ts",
+      "action": "replace",
+      "category": "tests",
+      "bytes": 54742,
+      "sha256": "69f736f2ca7f1942cd0c31ac0555eada0b42412e34b5074cbd5ef63b6bfd4f05",
+      "summary": "Added HTTP/cookie tests for production CSP enforce default, /api/ops/maintenance fail-closed & Bearer auth, SameSite=Lax, and dev token fallback."
+    },
+    {
+      "path": "tests/task041HardeningAndA11y.test.ts",
+      "action": "replace",
+      "category": "tests",
+      "bytes": 14193,
+      "sha256": "4e7abfd05db24dd9cc5582dd16131b2e252b7cbd79b7326a9fdc23f0646cfacf",
+      "summary": "Added contract tests for build-only devDependencies, CI --include=dev across all jobs, and Dockerfile two-stage build/runtime split."
+    }
+  ]
+}
