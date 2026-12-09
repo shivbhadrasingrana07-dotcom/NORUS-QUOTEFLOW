@@ -14,6 +14,8 @@ export interface SignedDownloadResult {
   expiresAt: string;
 }
 
+export type SignedDownloadDisposition = 'inline' | 'attachment';
+
 export interface ObjectStorageProvider {
   readonly mode: 's3' | 'local';
   putObject(params: { key: string; buffer: Buffer; contentType: string }): Promise<void>;
@@ -25,6 +27,7 @@ export interface ObjectStorageProvider {
     organizationId: string;
     filename: string;
     expiresInSec?: number;
+    disposition?: SignedDownloadDisposition;
   }): Promise<SignedDownloadResult>;
   checkReadiness(): Promise<{ ok: boolean; error?: string }>;
 }
@@ -64,15 +67,17 @@ export function signLocalDocumentUrl(params: {
   documentId: string;
   organizationId: string;
   expiresInSec?: number;
+  disposition?: SignedDownloadDisposition;
 }): SignedDownloadResult {
   const ttl = Math.max(30, Math.min(3600, params.expiresInSec ?? 300));
   const exp = Math.floor(Date.now() / 1000) + ttl;
   const payload = `${params.documentId}:${params.organizationId}:${exp}`;
   const sig = signHmac(payload);
+  const dispSuffix = params.disposition === 'attachment' ? '&disposition=attachment' : '';
   return {
     url: `/api/documents/${encodeURIComponent(params.documentId)}/content?org=${encodeURIComponent(
       params.organizationId
-    )}&exp=${exp}&sig=${encodeURIComponent(sig)}`,
+    )}&exp=${exp}&sig=${encodeURIComponent(sig)}${dispSuffix}`,
     expiresAt: new Date(exp * 1000).toISOString(),
   };
 }
@@ -141,11 +146,13 @@ export class LocalPrivateStorageProvider implements ObjectStorageProvider {
     organizationId: string;
     filename: string;
     expiresInSec?: number;
+    disposition?: SignedDownloadDisposition;
   }): Promise<SignedDownloadResult> {
     return signLocalDocumentUrl({
       documentId: params.documentId,
       organizationId: params.organizationId,
       expiresInSec: params.expiresInSec,
+      disposition: params.disposition,
     });
   }
 
@@ -369,8 +376,10 @@ export class S3CompatibleStorageProvider implements ObjectStorageProvider {
     organizationId: string;
     filename: string;
     expiresInSec?: number;
+    disposition?: SignedDownloadDisposition;
   }): Promise<SignedDownloadResult> {
     const ttl = Math.max(30, Math.min(3600, params.expiresInSec ?? 300));
+    const disposition = params.disposition === 'attachment' ? 'attachment' : 'inline';
     const now = new Date();
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
     const dateStamp = amzDate.slice(0, 8);
@@ -385,7 +394,7 @@ export class S3CompatibleStorageProvider implements ObjectStorageProvider {
       ['X-Amz-SignedHeaders', 'host'],
       [
         'response-content-disposition',
-        `inline; filename="${params.filename.replace(/["\r\n]/g, '_')}"`,
+        `${disposition}; filename="${params.filename.replace(/["\r\n]/g, '_')}"`,
       ],
     ];
     queryEntries.sort((a, b) => a[0].localeCompare(b[0]));
@@ -433,8 +442,16 @@ export class S3CompatibleStorageProvider implements ObjectStorageProvider {
         { method: 'GET', headers: signed.headers },
         this.readinessTimeoutMs
       );
+      await res.body?.cancel?.().catch(() => undefined);
       if (res.ok || res.status === 404) {
         return { ok: true };
+      }
+      if (res.status === 403) {
+        return {
+          ok: false,
+          error:
+            'S3 storage returned status 403 (verify HMAC credentials, s3:GetObject permission, and seed ".healthcheck" marker object when s3:ListBucket is omitted).',
+        };
       }
       return { ok: false, error: `S3 storage returned status ${res.status}` };
     } catch (err) {

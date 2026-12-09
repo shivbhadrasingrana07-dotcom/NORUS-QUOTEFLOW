@@ -37,18 +37,61 @@
 
 ---
 
-## 3. Isolated Synthetic Restore Drill Plan (`GATE-14` — Currently **OPEN / UNVERIFIED**)
+## 3. Reproducible Synthetic-Data PITR Restore Drill Runbook (`Workstream 7 / E.7 / GATE-14`)
 
-Execute cleanly against synthetic staging data before any customer pilot:
-1. Seed synthetic baseline org, 2 suppliers, 1 RFQ, 1 extracted quotation (`stored_documents`), and 1 award allocation; record `T0` UTC.
-2. Delete the synthetic quotation/RFQ at `T1 = T0 + 2 min`.
-3. Clone to an isolated instance/branch at `T0`:
+> **Execution Boundary:** Execute **ONLY** after staging infrastructure is provisioned with **synthetic non-customer data**. **Do NOT execute cloud provisioning or restore commands during local Phase 3B prep.**
+
+### 3.1 Preconditions
+1. Staging instance is populated strictly with **synthetic test fixtures** (zero real GSTINs, quotes, or customer emails).
+2. Continuous PITR WAL logging (`gcloud sql instances patch --enable-point-in-time-recovery` or Neon restore history) is active for at least `15` minutes prior to drill start.
+3. Private storage bucket (`R2` or `GCS asia-south1`) has **Object Versioning** enabled.
+4. Operator holds `roles/cloudsql.editor` (staging project only) and a **direct (non-`-pooler`)** PostgreSQL diagnostic endpoint for running `npm run db:migrate:schema -- --status --target=staging`.
+5. Target clone identifier (`<DRILL_CLONE_INSTANCE>`) includes `-pitr-drill-YYYYMMDD` and is strictly distinct from both staging primary and production instances (`docs/PHASE3_STAGING_READINESS_AUDIT.md`).
+
+### 3.2 Step-by-Step PITR Restore Drill Procedure
+1. **Record Baseline (`T0`) & Seed Synthetic Verification Marker:**
+   - Capture UTC timestamp `T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)` after verifying an existing synthetic org (`org-drill-synth`), 2 suppliers, 1 RFQ (`DRILL-RFQ-001`), 1 uploaded PDF (`stored_documents` + object key `orgs/...`), 1 extracted quotation (`DRILL-QUO-001`), and 1 award allocation.
+   - Record row counts (`quotations`, `stored_documents`, `audit_logs`) and the synthetic object storage key + SHA-256 checksum.
+2. **Wait & Simulate Logical Data Loss (`T1 = T0 + 2 min`):**
+   - Wait `>= 120 seconds` so WAL advances cleanly beyond `T0`.
+   - Record `T1=$(date -u +%Y-%m-%dT%H:%M:%SZ)` and simulate accidental operator/script deletion of `DRILL-QUO-001` (and process outbox deletion so the object becomes a non-current version in versioned object storage).
+   - Confirm `DRILL-QUO-001` is absent on the staging primary DB (`COUNT(*) = 0`).
+3. **Start Drill Clock (`T_drill_start`) & Restore to Isolated PITR Target:**
+   - **Option A — Cloud SQL (`asia-south1`):**
+     ```bash
+     T_DRILL_START=$(date -u +%s)
+     gcloud sql instances clone <SOURCE_STAGING_INSTANCE> <DRILL_CLONE_INSTANCE> \
+       --point-in-time="${T0}"
+     ```
+   - **Option B — Neon Staging:** Create an isolated point-in-time restore branch at `${T0}` via Neon API/Console (`drill-pitr-${T0}`) and copy the **direct** (non-`-pooler`) endpoint.
+4. **Restore Non-Current Object Version in Versioned Storage (Non-Destructive Verification):**
+   - Verify the deleted object's non-current version ID (`VersionId` in R2 / generation ID in GCS) still exists and copy/restore it either into a scratch verification prefix or into a fresh drill verification test bucket matching the cloned DB's `stored_documents.storage_key`. Confirm SHA-256 matches Step 1.
+5. **Run Read-Only Structural & Tenant Integrity Suite Against `<DRILL_CLONE_INSTANCE>`:**
+   - Execute all SQL checks in **Section 4** (against direct endpoint, read-only).
+   - Execute `npm run db:migrate:schema -- --status --target=staging` pointed at `<DRILL_CLONE_INSTANCE>` (`healthy: true`, `5` applied migrations).
+6. **Application & Signed Document Recovery Validation:**
+   - Verify recovered synthetic records exist on the restored DB:
+     ```sql
+     SELECT id, rfq_id, document_id, verification_status
+     FROM public.quotations
+     WHERE quote_reference = 'DRILL-QUO-001';
+     ```
+   - Point an isolated staging verification container (or temporary local tunnel with synthetic env) read-only at `<DRILL_CLONE_INSTANCE>` and verify:
+     1. `GET /api/health/ready` returns HTTP `200` (`status: "ready"`, `database: "ok"`, `storage: "ok"`).
+     2. Fetching `GET /api/documents/<docId>/signed-url` and performing signed `GET` returns the PDF payload whose SHA-256 matches Step 1 (`T0`).
+   - Record `T_app_ready=$(date -u +%s)`.
+
+### 3.3 RPO & RTO Measurement & Pass Thresholds
+- **Measured RPO:** `RPO_actual = (T0_target_restore_ts - last_committed_tx_before_T0)` — confirm `DRILL-QUO-001` and all synthetic rows committed prior to `T0` are recovered with **0 missing parent/child links** (`<= 5 min` WAL target for Cloud SQL; `<= 6h` for Neon Free).
+- **Measured RTO:** `RTO_actual_min = (T_app_ready - T_drill_start) / 60` — must meet tier SLA/SLO ceiling (`<= 30–45 min` for Zonal/Staging clone; `< 2 min` automatic failover for Regional HA).
+
+### 3.4 Mandatory Cleanup After Drill Sign-Off
+1. Confirm `<DRILL_CLONE_INSTANCE>` matches no active service environment variables.
+2. Destroy isolated clone immediately so idle billing stops:
    ```bash
-   gcloud sql instances clone <SOURCE_STAGING_INSTANCE> <DRILL_CLONE_INSTANCE> \
-     --point-in-time="<T0_RFC3339_UTC>"
+   gcloud sql instances delete <DRILL_CLONE_INSTANCE> --quiet
    ```
-4. Run the Read-Only Verification Suite (Section 4) + `npm run db:migrate:schema -- --status --target=staging` against `<DRILL_CLONE_INSTANCE>` (and confirm non-current S3/R2 object version recovery if object was deleted).
-5. Record measured **RPO** and **RTO**, then **delete `<DRILL_CLONE_INSTANCE>` immediately** (`gcloud sql instances delete`).
+   *(Or delete the Neon PITR drill branch + any temporary drill verification object copy).*
 
 ---
 
@@ -88,3 +131,22 @@ SELECT
 ```
 
 **Pass Criteria:** `5` applied migrations (`0000`–`0004`), `22` existing tables, all `_org_*_fk` constraints `convalidated = true`, `cross_org_quotes = 0`, and `dangling_doc_refs = 0`.
+
+---
+
+## 5. Drill Sign-Off Evidence Template (Complete Before Pilot Promotion)
+
+| Field | Recorded Drill Value |
+| :--- | :--- |
+| **Drill Date (UTC)** | `YYYY-MM-DDTHH:MM:SSZ` *(Pending live staging provisioning)* |
+| **Operator** | `<operator_name>` |
+| **Source Instance / Storage Tier** | `<staging_instance_id>` / `<R2_or_GCS_bucket>` |
+| **Baseline Timestamp (`T0`) & Loss Timestamp (`T1`)** | `T0=...` / `T1=...` |
+| **Clone / Branch Identifier** | `<DRILL_CLONE_INSTANCE>` |
+| **SQL Integrity Suite (`Sec 4`)** | `PASS / FAIL` (`5` migrations, `22` tables, `0` orphans) |
+| **Versioned Object SHA-256 Recovery Check** | `PASS / FAIL` |
+| **Signed URL `/api/health/ready` + PDF Fetch Check** | `PASS / FAIL` |
+| **Measured RPO / Measured RTO** | `___ sec` / `___ min` |
+| **Drill Clone Deleted Cleanup Confirmed** | `YES / NO` |
+| **Gate Decision (`GATE-14`)** | **`OPEN` *(Execute on provisioned synthetic staging)*** |
+

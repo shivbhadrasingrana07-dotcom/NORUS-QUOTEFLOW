@@ -7,7 +7,13 @@ import {
   resolveTrustProxySetting,
   validateHttpAppUrl,
 } from '../server.ts';
-import { buildPgSslConfig, validateProductionSqlConfig } from '../src/db/index.ts';
+import {
+  buildPgSslConfig,
+  isPgBouncerPoolerHost,
+  RECOMMENDED_STAGING_SHARED_CORE_POOL_MAX,
+  resolvePgPoolConfig,
+  validateProductionSqlConfig,
+} from '../src/db/index.ts';
 import { createEmailProvider } from './emailService.ts';
 import { resolveFirebaseCheckRevoked } from './firebase-admin.ts';
 import {
@@ -433,6 +439,50 @@ export function runStagingPreflight(options: StagingPreflightOptions = {}): Stag
     });
   }
 
+  try {
+    const poolCfg = resolvePgPoolConfig(env);
+    const explicitPoolMax = normalizeOptionalEnvValue(env.SQL_POOL_MAX);
+    if (
+      targetEnv === 'staging' &&
+      explicitPoolMax &&
+      poolCfg.max > RECOMMENDED_STAGING_SHARED_CORE_POOL_MAX
+    ) {
+      pushCheck({
+        id: 'database_pool_config',
+        domain: 'database',
+        label: 'PostgreSQL Pool Sizing & Timeouts',
+        status: 'WARNING',
+        summary: `SQL_POOL_MAX=${poolCfg.max} exceeds recommended ${RECOMMENDED_STAGING_SHARED_CORE_POOL_MAX} for shared-core staging Cloud SQL tiers (db-f1-micro/db-g1-small max_connections=25).`,
+        remediation:
+          'Set SQL_POOL_MAX="5" (with Cloud Run max-instances<=3) on shared-core staging tiers, or provision dedicated-core db-custom-1-3840 (max_connections=100).',
+      });
+    } else {
+      pushCheck({
+        id: 'database_pool_config',
+        domain: 'database',
+        label: 'PostgreSQL Pool Sizing & Timeouts',
+        status: 'PASS',
+        summary: `Pool resolved safely (max=${poolCfg.max}${
+          explicitPoolMax ? '' : ' default; set SQL_POOL_MAX=5 for shared-core db-f1-micro staging'
+        }, idleTimeout=${poolCfg.idleTimeoutMillis}ms, queryTimeout=${poolCfg.query_timeout}ms${
+          poolCfg.statement_timeout !== undefined
+            ? `, statementTimeout=${poolCfg.statement_timeout}ms`
+            : ', pgBouncerPooler=true'
+        }).`,
+      });
+    }
+  } catch (err) {
+    pushCheck({
+      id: 'database_pool_config',
+      domain: 'database',
+      label: 'PostgreSQL Pool Sizing & Timeouts',
+      status: 'FAIL',
+      summary: err instanceof Error ? err.message : 'Invalid SQL pool configuration.',
+      remediation:
+        'Set valid integer bounds for SQL_POOL_MAX (1..50), SQL_POOL_IDLE_TIMEOUT_MS, SQL_QUERY_TIMEOUT_MS, and SQL_STATEMENT_TIMEOUT_MS.',
+    });
+  }
+
   // ==================== 4. PRIVATE OBJECT STORAGE (S3/R2) ====================
   const rawBucket = normalizeOptionalEnvValue(env.S3_BUCKET);
   const rawEndpoint = normalizeOptionalEnvValue(env.S3_ENDPOINT);
@@ -752,6 +802,7 @@ export function runStagingPreflight(options: StagingPreflightOptions = {}): Stag
 
   const rawMaint = normalizeOptionalEnvValue(env.MAINTENANCE_INTERVAL_MINUTES);
   const maintMinutes = rawMaint === '' ? 360 : Number(rawMaint);
+  const usesPgBouncerPooler = isPgBouncerPoolerHost(env);
   if (!Number.isFinite(maintMinutes) || maintMinutes < 0) {
     pushCheck({
       id: 'monitoring_maintenance_schedule',
@@ -760,6 +811,19 @@ export function runStagingPreflight(options: StagingPreflightOptions = {}): Stag
       status: 'FAIL',
       summary: `Invalid MAINTENANCE_INTERVAL_MINUTES="${rawMaint}". Expected >= 0 integer.`,
       remediation: 'Set MAINTENANCE_INTERVAL_MINUTES="360" (or "0" when Cloud Scheduler runs ops:maintenance).',
+    });
+  } else if (usesPgBouncerPooler) {
+    pushCheck({
+      id: 'monitoring_maintenance_schedule',
+      domain: 'monitoring',
+      label: 'MAINTENANCE_INTERVAL_MINUTES',
+      status: maintMinutes > 0 ? 'FAIL' : 'WARNING',
+      summary:
+        maintMinutes > 0
+          ? 'PgBouncer -pooler SQL endpoint detected while in-process MAINTENANCE_INTERVAL_MINUTES > 0; session advisory locks fail under transaction pooling.'
+          : 'PgBouncer -pooler SQL endpoint detected; ensure advisory-locked migrations & Cloud Scheduler ops:maintenance execute against a direct non-pooler PostgreSQL host.',
+      remediation:
+        'Set MAINTENANCE_INTERVAL_MINUTES="0" on pooled runtimes and execute ops:maintenance and db:migrate:apply over a direct PostgreSQL host.',
     });
   } else if (maintMinutes === 0) {
     pushCheck({

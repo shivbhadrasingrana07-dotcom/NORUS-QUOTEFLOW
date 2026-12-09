@@ -75,19 +75,25 @@ function parseOptionalTokenInt(raw: unknown): number | null {
   return Math.round(n);
 }
 
+export function createUnknownTokenUsage(
+  model: string = GEMINI_EXTRACTION_MODEL
+): AiTokenUsageTelemetry {
+  return {
+    model,
+    usageAvailable: false,
+    promptTokenCount: null,
+    candidatesTokenCount: null,
+    totalTokenCount: null,
+    thoughtsTokenCount: null,
+  };
+}
+
 export function normalizeGeminiUsageMetadata(
   raw: unknown,
   model: string = GEMINI_EXTRACTION_MODEL
 ): AiTokenUsageTelemetry {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return {
-      model,
-      usageAvailable: false,
-      promptTokenCount: null,
-      candidatesTokenCount: null,
-      totalTokenCount: null,
-      thoughtsTokenCount: null,
-    };
+    return createUnknownTokenUsage(model);
   }
   const obj = raw as Record<string, unknown>;
   const promptTokenCount = parseOptionalTokenInt(obj.promptTokenCount);
@@ -677,7 +683,14 @@ async function callWithTimeoutAndRetry(
         fn(),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
-            () => reject(new ExtractionServiceError('AI extraction timed out.', 504)),
+            () =>
+              reject(
+                new ExtractionServiceError(
+                  'AI extraction timed out.',
+                  504,
+                  createUnknownTokenUsage(GEMINI_EXTRACTION_MODEL)
+                )
+              ),
             timeoutMs
           );
         }),
@@ -686,6 +699,9 @@ async function callWithTimeoutAndRetry(
     } catch (err) {
       lastErr = err;
       if (err instanceof ExtractionServiceError) {
+        if (!err.tokenUsage) {
+          err.tokenUsage = createUnknownTokenUsage(GEMINI_EXTRACTION_MODEL);
+        }
         throw err;
       }
       const msg = err instanceof Error ? err.message : String(err);
@@ -700,16 +716,22 @@ async function callWithTimeoutAndRetry(
         if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
           throw new ExtractionServiceError(
             'Gemini API rate limit or quota exceeded. Please retry shortly.',
-            429
+            429,
+            createUnknownTokenUsage(GEMINI_EXTRACTION_MODEL)
           );
         }
         if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
           throw new ExtractionServiceError(
             'Gemini API authentication failed. Verify GEMINI_API_KEY in Settings > Secrets.',
-            502
+            502,
+            createUnknownTokenUsage(GEMINI_EXTRACTION_MODEL)
           );
         }
-        throw new ExtractionServiceError(sanitizeErrorMessage(msg), 502);
+        throw new ExtractionServiceError(
+          sanitizeErrorMessage(msg),
+          502,
+          createUnknownTokenUsage(GEMINI_EXTRACTION_MODEL)
+        );
       }
       await new Promise((r) => setTimeout(r, 400 * Math.pow(2, attempt)));
     } finally {

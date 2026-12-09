@@ -9,6 +9,7 @@ import type { AiTokenUsageTelemetry, AuditLogEntry } from './src/types.ts';
 import {
   db as defaultDb,
   type DrizzleDb,
+  isPgBouncerPoolerHost,
   isSqlEnvConfigured,
   pool as defaultPool,
   validateProductionSqlConfig,
@@ -490,9 +491,12 @@ export function buildProductionCspPolicy(
 ): string {
   let s3Origin = '';
   const rawS3 = normalizeOptionalEnvValue(env.S3_ENDPOINT);
-  if (rawS3) {
+  if (rawS3 && !rawS3.includes('*') && !isPlaceholderSecret(rawS3)) {
     try {
-      s3Origin = new URL(rawS3).origin;
+      const parsedS3 = new URL(rawS3);
+      if (parsedS3.protocol === 'https:' || parsedS3.protocol === 'http:') {
+        s3Origin = parsedS3.origin;
+      }
     } catch {
       s3Origin = '';
     }
@@ -500,11 +504,24 @@ export function buildProductionCspPolicy(
 
   let firebaseFrameOrigin = '';
   const explicitAuthDomain = normalizeOptionalEnvValue(env.FIREBASE_AUTH_DOMAIN);
-  if (explicitAuthDomain) {
-    firebaseFrameOrigin = explicitAuthDomain.startsWith('https://')
-      ? explicitAuthDomain
-      : `https://${explicitAuthDomain}`;
-  } else {
+  if (
+    explicitAuthDomain &&
+    !explicitAuthDomain.includes('*') &&
+    !isPlaceholderSecret(explicitAuthDomain)
+  ) {
+    try {
+      const candidate =
+        explicitAuthDomain.startsWith('https://') || explicitAuthDomain.startsWith('http://')
+          ? explicitAuthDomain
+          : `https://${explicitAuthDomain}`;
+      const parsedFirebase = new URL(candidate);
+      if (parsedFirebase.protocol === 'https:' || parsedFirebase.protocol === 'http:') {
+        firebaseFrameOrigin = parsedFirebase.origin;
+      }
+    } catch {
+      firebaseFrameOrigin = '';
+    }
+  } else if (!explicitAuthDomain) {
     try {
       const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
       if (fs.existsSync(cfgPath)) {
@@ -529,7 +546,7 @@ export function buildProductionCspPolicy(
   ]
     .filter(Boolean)
     .join(' ');
-  const frameSrc = ["'self'", 'blob:', firebaseFrameOrigin, 'https://accounts.google.com']
+  const frameSrc = ["'self'", 'blob:', s3Origin, firebaseFrameOrigin, 'https://accounts.google.com']
     .filter(Boolean)
     .join(' ');
 
@@ -1745,10 +1762,11 @@ export async function createApp(options: AppOptions = {}) {
       }
       const exp = Math.floor(Date.now() / 1000) + 300;
       const sig = signHmac(`demo:${doc.id}:${candidateSession}:${exp}`);
+      const dispSuffix = req.query.disposition === 'attachment' ? '&disposition=attachment' : '';
       res.json({
         url: `/api/demo-workspace/documents/${encodeURIComponent(doc.id)}/content?demo=${encodeURIComponent(
           candidateSession
-        )}&exp=${exp}&sig=${encodeURIComponent(sig)}`,
+        )}&exp=${exp}&sig=${encodeURIComponent(sig)}${dispSuffix}`,
         expiresAt: new Date(exp * 1000).toISOString(),
         mimeType: doc.mimeType,
         originalFilename: doc.originalFilename,
@@ -1778,10 +1796,11 @@ export async function createApp(options: AppOptions = {}) {
         return res.status(404).json({ error: 'Demo document not found.' });
       }
 
+      const disposition = req.query.disposition === 'attachment' ? 'attachment' : 'inline';
       res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',
-        `inline; filename="${doc.originalFilename.replace(/["\r\n]/g, '_')}"`
+        `${disposition}; filename="${doc.originalFilename.replace(/["\r\n]/g, '_')}"`
       );
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -2901,6 +2920,35 @@ export async function createApp(options: AppOptions = {}) {
 
         res.status(201).json(saved);
       } catch (err) {
+        const observedUsage: AiTokenUsageTelemetry =
+          err instanceof ExtractionServiceError && err.tokenUsage
+            ? err.tokenUsage
+            : observedTokenUsageForRollback ?? {
+                model: GEMINI_EXTRACTION_MODEL,
+                usageAvailable: false,
+                promptTokenCount: null,
+                candidatesTokenCount: null,
+                totalTokenCount: null,
+                thoughtsTokenCount: null,
+              };
+        logEvent('warn', 'ai_extraction_failed', {
+          requestId: req.requestId,
+          organizationId: activeOrgIdForRollback ?? req.auth?.activeOrganization?.id ?? null,
+          statusCode:
+            err instanceof ExtractionServiceError
+              ? err.statusCode
+              : err instanceof StoreError
+              ? err.statusCode
+              : err instanceof QuotaExceededError
+              ? err.statusCode
+              : 500,
+          model: observedUsage.model,
+          usageAvailable: observedUsage.usageAvailable,
+          promptTokenCount: observedUsage.promptTokenCount,
+          candidatesTokenCount: observedUsage.candidatesTokenCount,
+          totalTokenCount: observedUsage.totalTokenCount,
+          error: redactSensitiveText(err instanceof Error ? err.message : String(err)),
+        });
         if (uploadedKeyForRollback) {
           await storageProvider.deleteObject(uploadedKeyForRollback).catch((delErr) => {
             logEvent('warn', 'storage_rollback_delete_failed', {
@@ -2911,17 +2959,6 @@ export async function createApp(options: AppOptions = {}) {
           });
         }
         if (reservationIdForRollback && activeOrgIdForRollback) {
-          const observedUsage =
-            err instanceof ExtractionServiceError && err.tokenUsage
-              ? err.tokenUsage
-              : observedTokenUsageForRollback ?? {
-                  model: GEMINI_EXTRACTION_MODEL,
-                  usageAvailable: false,
-                  promptTokenCount: null,
-                  candidatesTokenCount: null,
-                  totalTokenCount: null,
-                  thoughtsTokenCount: null,
-                };
           await store
             .releaseExtractionReservation({
               organizationId: activeOrgIdForRollback,
@@ -3172,12 +3209,14 @@ export async function createApp(options: AppOptions = {}) {
         if (!doc) {
           return res.status(404).json({ error: 'Document not found in active organization.' });
         }
+        const disposition = req.query.disposition === 'attachment' ? 'attachment' : 'inline';
         const signed = await storageProvider.createSignedDownloadUrl({
           documentId: doc.id,
           storageKey: doc.storageKey,
           organizationId: org.id,
           filename: doc.originalFilename,
           expiresInSec: 300,
+          disposition,
         });
         res.json({
           url: signed.url,
@@ -3228,10 +3267,11 @@ export async function createApp(options: AppOptions = {}) {
       }
 
       const obj = await storageProvider.getObject(doc.storageKey);
+      const disposition = req.query.disposition === 'attachment' ? 'attachment' : 'inline';
       res.setHeader('Content-Type', doc.mimeType || obj.contentType || 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',
-        `inline; filename="${doc.originalFilename.replace(/["\r\n]/g, '_')}"`
+        `${disposition}; filename="${doc.originalFilename.replace(/["\r\n]/g, '_')}"`
       );
       res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -3262,6 +3302,13 @@ export async function createApp(options: AppOptions = {}) {
         }
         if (!options.db && !isSqlEnvConfigured()) {
           return res.status(503).json({ error: 'PostgreSQL is not configured.' });
+        }
+        if (!options.db && isPgBouncerPoolerHost(process.env)) {
+          logEvent('warn', 'ops_maintenance_pooler_blocked', { requestId: req.requestId });
+          return res.status(503).json({
+            error:
+              'Scheduled maintenance requires a direct PostgreSQL host (incompatible with PgBouncer transaction pooling / -pooler hosts).',
+          });
         }
         const summary = await runScheduledMaintenance({
           db,
@@ -3399,16 +3446,23 @@ if (isDirectExecution) {
         const rawInterval = normalizeOptionalEnvValue(process.env.MAINTENANCE_INTERVAL_MINUTES);
         const intervalMinutes = Number(rawInterval || '360');
         if (Number.isFinite(intervalMinutes) && intervalMinutes > 0 && isSqlEnvConfigured()) {
-          maintenanceTimer = setInterval(() => {
-            runScheduledMaintenance({ db: defaultDb, storageProvider, lockPool: defaultPool }).catch(
-              (err) => {
-                logEvent('error', 'scheduled_maintenance_failed', {
-                  error: redactSensitiveText(err instanceof Error ? err.message : String(err)),
-                });
-              }
-            );
-          }, intervalMinutes * 60 * 1000);
-          maintenanceTimer.unref();
+          if (isPgBouncerPoolerHost(process.env)) {
+            logEvent('warn', 'scheduled_maintenance_skipped_pooler', {
+              reason:
+                'Session advisory locks are incompatible with PgBouncer -pooler endpoints; run ops:maintenance over a direct PostgreSQL host.',
+            });
+          } else {
+            maintenanceTimer = setInterval(() => {
+              runScheduledMaintenance({ db: defaultDb, storageProvider, lockPool: defaultPool }).catch(
+                (err) => {
+                  logEvent('error', 'scheduled_maintenance_failed', {
+                    error: redactSensitiveText(err instanceof Error ? err.message : String(err)),
+                  });
+                }
+              );
+            }, intervalMinutes * 60 * 1000);
+            maintenanceTimer.unref();
+          }
         }
 
         let shuttingDown = false;

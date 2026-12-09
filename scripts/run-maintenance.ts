@@ -1,5 +1,10 @@
 import 'dotenv/config';
-import { db, isSqlEnvConfigured, pool } from '../src/db/index.ts';
+import {
+  assertDirectPostgresForAdvisoryLocks,
+  db,
+  isSqlEnvConfigured,
+  pool,
+} from '../src/db/index.ts';
 import { runScheduledMaintenance } from '../server/maintenance.ts';
 import { logEvent } from '../server/monitoring.ts';
 import { createObjectStorageProvider } from '../server/objectStorage.ts';
@@ -12,6 +17,7 @@ async function main() {
     });
     process.exit(1);
   }
+  assertDirectPostgresForAdvisoryLocks(process.env, 'ops:maintenance');
   const batchArg = process.argv.slice(2).find((a) => a.startsWith('--batch-size='));
   const rawBatch = batchArg
     ? batchArg.split('=')[1]

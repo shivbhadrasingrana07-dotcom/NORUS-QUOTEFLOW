@@ -89,12 +89,75 @@ export function buildPgSslConfig(
 }
 
 export const DEFAULT_SQL_POOL_MAX = 10;
+export const RECOMMENDED_STAGING_SHARED_CORE_POOL_MAX = 5;
 export const MIN_SQL_POOL_MAX = 1;
 export const MAX_SQL_POOL_MAX = 50;
 export const DEFAULT_SQL_POOL_IDLE_TIMEOUT_MS = 30_000;
 export const DEFAULT_SQL_POOL_CONNECTION_TIMEOUT_MS = 15_000;
 export const DEFAULT_SQL_QUERY_TIMEOUT_MS = 30_000;
 export const DEFAULT_SQL_STATEMENT_TIMEOUT_MS = 30_000;
+
+export interface SqlTierCapacityProfile {
+  tier: 'db-f1-micro' | 'db-g1-small' | 'db-custom-1-3840' | 'db-custom-2-7680';
+  maxConnections: number;
+  recommendedPoolMax: number;
+  slaCovered: boolean;
+  suitableFor: string;
+}
+
+export const CLOUD_SQL_TIER_LIMITS: Record<SqlTierCapacityProfile['tier'], SqlTierCapacityProfile> = {
+  'db-f1-micro': {
+    tier: 'db-f1-micro',
+    maxConnections: 25,
+    recommendedPoolMax: 5,
+    slaCovered: false,
+    suitableFor: 'Synthetic staging only (max 3 instances @ SQL_POOL_MAX=5; no Cloud SQL SLA)',
+  },
+  'db-g1-small': {
+    tier: 'db-g1-small',
+    maxConnections: 50,
+    recommendedPoolMax: 5,
+    slaCovered: false,
+    suitableFor: 'Synthetic / parity staging only (max 8 instances @ SQL_POOL_MAX=5; no Cloud SQL SLA)',
+  },
+  'db-custom-1-3840': {
+    tier: 'db-custom-1-3840',
+    maxConnections: 100,
+    recommendedPoolMax: 10,
+    slaCovered: true,
+    suitableFor: 'Controlled customer pilot / production entry (up to 8 instances @ SQL_POOL_MAX=10)',
+  },
+  'db-custom-2-7680': {
+    tier: 'db-custom-2-7680',
+    maxConnections: 200,
+    recommendedPoolMax: 10,
+    slaCovered: true,
+    suitableFor: 'Production regional HA scale (up to 16 instances @ SQL_POOL_MAX=10)',
+  },
+};
+
+export function evaluatePoolCapacityForTier(params: {
+  tier: SqlTierCapacityProfile['tier'];
+  poolMax: number;
+  maxInstances: number;
+  reservedOverheadConnections?: number;
+}): {
+  safe: boolean;
+  totalAppConnections: number;
+  maxConnections: number;
+  headroom: number;
+} {
+  const profile = CLOUD_SQL_TIER_LIMITS[params.tier];
+  const overhead = params.reservedOverheadConnections ?? 5;
+  const totalAppConnections = params.poolMax * params.maxInstances;
+  const headroom = profile.maxConnections - (totalAppConnections + overhead);
+  return {
+    safe: headroom >= 0,
+    totalAppConnections,
+    maxConnections: profile.maxConnections,
+    headroom,
+  };
+}
 
 export interface ResolvedPgPoolConfig {
   max: number;
@@ -149,6 +212,17 @@ export function isPgBouncerPoolerHost(
   if (explicit === 'false' || explicit === '0') return false;
   const host = normalizeOptionalEnvValue(env.SQL_HOST).toLowerCase();
   return host.includes('-pooler.') || host.endsWith('-pooler');
+}
+
+export function assertDirectPostgresForAdvisoryLocks(
+  env: Record<string, string | undefined> = process.env,
+  operation: string = 'advisory-locked operation'
+): void {
+  if (isPgBouncerPoolerHost(env)) {
+    throw new Error(
+      `Configuration error: ${operation} uses PostgreSQL session advisory locks (pg_try_advisory_lock) which are unsafe over transaction-mode PgBouncer (-pooler) endpoints. Connect using a direct PostgreSQL host instead of a -pooler endpoint.`
+    );
+  }
 }
 
 export function resolvePgPoolConfig(

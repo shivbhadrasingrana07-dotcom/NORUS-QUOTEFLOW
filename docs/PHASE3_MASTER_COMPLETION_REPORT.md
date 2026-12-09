@@ -41,7 +41,7 @@
 
 ---
 
-## 5. Final Gate Decision: **NO-GO Today -> CONDITIONAL GO**
+## 5. Final Gate Decision: **CONDITIONAL GO for synthetic staging** *(Phase 3B Updated: `89 / 100`)*
 
-- **Immediate Deployment Status:** **`NO-GO`** until `BLK-01..BLK-04` are resolved (infrastructure unprovisioned + confirmed `E.2` CSP `frame-src` PDF preview defect open).
-- **Controlled Staging Status:** **`CONDITIONAL GO`** strictly for **synthetic, non-customer staging data** once `E.2` is fixed and `docs/PHASE3_DEPLOYMENT_RUNBOOK.md` is executed; customer pilots remain blocked until `GATE-13` (Gemini benchmark), `GATE-14` (PITR clone drill), `GATE-15` (DPDP legal review), and `GATE-16` (Dedicated SLA DB tier) are passed.
+- **Phase 3B Addendum (`docs/PHASE3B_MASTER_COMPLETION_REPORT.md`):** Local code blockers (`E.2` CSP `frame-src`, `E.3` attachment downloads, `E.5` staging pool guards, `E.6` `-pooler` advisory-lock guards, `E.7` PITR drill runbook, `E.8` null failure telemetry logging) are resolved and verified (`133/133` active unit tests pass; `6/6` Phase 3B checks pass).
+- **Controlled Staging Status:** **`CONDITIONAL GO for synthetic staging`** strictly using synthetic non-customer data once external staging cloud resources (`docs/PHASE3_DEPLOYMENT_RUNBOOK.md` & `docs/PHASE3B_REMAINING_BLOCKERS.md`) are provisioned. Live cutover & paid customer pilots remain **`NO-GO`** until `GATE-13` (Gemini benchmark), `GATE-14` (PITR clone drill), `GATE-15` (DPDP legal review), and `GATE-16` (Dedicated SLA DB tier) are passed.

@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { isSqlEnvConfigured, pool } from '../src/db/index.ts';
+import { assertDirectPostgresForAdvisoryLocks, isSqlEnvConfigured, pool } from '../src/db/index.ts';
 import {
   applyAllMigrations,
   assertMigrationTargetSafety,
@@ -97,6 +97,7 @@ async function main(): Promise<void> {
   }
 
   if (baselineArg !== undefined) {
+    assertDirectPostgresForAdvisoryLocks(process.env, 'db:migrate:baseline');
     const confirmedTarget = assertMigrationTargetSafety({
       operation: 'baseline',
       requestedTarget,
@@ -109,6 +110,7 @@ async function main(): Promise<void> {
   }
 
   if (rollbackArg !== undefined) {
+    assertDirectPostgresForAdvisoryLocks(process.env, 'db:migrate:rollback');
     const confirmedTarget = assertMigrationTargetSafety({
       operation: 'rollback-to',
       requestedTarget,
@@ -136,6 +138,7 @@ async function main(): Promise<void> {
   }
 
   if (isApply) {
+    assertDirectPostgresForAdvisoryLocks(process.env, 'db:migrate:apply');
     const confirmedTarget = assertMigrationTargetSafety({
       operation: 'apply',
       requestedTarget,
