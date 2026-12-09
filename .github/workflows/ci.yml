@@ -294,3 +294,232 @@ jobs:
           done
           export SESSION_SECRET RATE_LIMIT_HMAC_SECRET
           node --import tsx tests/browserProdCspPG16E2E.mjs
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    needs: verify
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: quoteflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d quoteflow_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build production Docker image
+        run: docker build -t norus-quoteflow:ci .
+
+      - name: Verify non-root user, runtime files, and sensitive exclusions inside image
+        run: |
+          IMAGE_UID="$(docker run --rm --entrypoint id norus-quoteflow:ci -u)"
+          echo "Image UID: $IMAGE_UID"
+          test "$IMAGE_UID" = "1000"
+
+          docker run --rm --entrypoint sh norus-quoteflow:ci -c '
+            set -eu
+            for req in \
+              dist/index.html \
+              dist/favicon.svg \
+              server.ts \
+              server/spreadsheetWorker.mjs \
+              drizzle/0000_illegal_major_mapleleaf.sql \
+              drizzle/0004_supplier_archival_and_audit_index.sql \
+              scripts/apply-pg-migrations.ts \
+              firebase-applet-config.json \
+              metadata.json \
+              package.json \
+              tsconfig.json; do
+              test -e "/app/$req" || { echo "Missing required runtime file: $req"; exit 1; }
+            done
+
+            for forbidden in \
+              .env \
+              .env.example \
+              .git \
+              .github \
+              .aistudio \
+              tests \
+              docs \
+              data \
+              reports \
+              walkthrough.md \
+              bun.lock \
+              Dockerfile \
+              .dockerignore; do
+              if [ -e "/app/$forbidden" ]; then
+                echo "Forbidden file or directory present in runtime image: $forbidden"
+                exit 1
+              fi
+            done
+          '
+
+      - name: Verify fail-closed production startup guards inside container
+        run: |
+          SESSION_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          RATE_LIMIT_HMAC_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          while [ "$RATE_LIMIT_HMAC_SECRET" = "$SESSION_SECRET" ]; do
+            RATE_LIMIT_HMAC_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          done
+
+          assert_fails_closed() {
+            local label="$1"
+            shift
+            if docker run --rm "$@" norus-quoteflow:ci >/tmp/docker-failclosed.log 2>&1; then
+              echo "Expected fail-closed non-zero exit for $label, but container exited 0"
+              cat /tmp/docker-failclosed.log || true
+              exit 1
+            fi
+            echo "Verified fail-closed rejection: $label"
+          }
+
+          BASE_ARGS=(
+            -e NODE_ENV=production
+            -e PORT=3000
+            -e APP_URL=http://127.0.0.1:3000
+            -e SQL_HOST=127.0.0.1
+            -e SQL_PORT=5432
+            -e SQL_USER=postgres
+            -e SQL_PASSWORD=ci_test_password
+            -e SQL_DB_NAME=quoteflow_test
+            -e SQL_SSL=false
+          )
+
+          assert_fails_closed "DEMO_MODE=true" \
+            "${BASE_ARGS[@]}" \
+            -e DEMO_MODE=true \
+            -e SESSION_SECRET="$SESSION_SECRET" \
+            -e RATE_LIMIT_HMAC_SECRET="$RATE_LIMIT_HMAC_SECRET" \
+            -e STORAGE_PROVIDER=s3 \
+            -e S3_ENDPOINT=https://s3.invalid \
+            -e S3_BUCKET=norus-ci-synthetic \
+            -e S3_ACCESS_KEY_ID=ci_synthetic_key_id \
+            -e S3_SECRET_ACCESS_KEY=ci_synthetic_secret_key \
+            -e RESEND_API_KEY=re_ci_synthetic_0123456789abcdef \
+            -e "EMAIL_FROM=NORUS CI <noreply@ci.norus.invalid>"
+
+          assert_fails_closed "missing SESSION_SECRET" \
+            "${BASE_ARGS[@]}" \
+            -e RATE_LIMIT_HMAC_SECRET="$RATE_LIMIT_HMAC_SECRET" \
+            -e STORAGE_PROVIDER=s3 \
+            -e S3_ENDPOINT=https://s3.invalid \
+            -e S3_BUCKET=norus-ci-synthetic \
+            -e S3_ACCESS_KEY_ID=ci_synthetic_key_id \
+            -e S3_SECRET_ACCESS_KEY=ci_synthetic_secret_key \
+            -e RESEND_API_KEY=re_ci_synthetic_0123456789abcdef \
+            -e "EMAIL_FROM=NORUS CI <noreply@ci.norus.invalid>"
+
+          assert_fails_closed "missing S3 configuration" \
+            "${BASE_ARGS[@]}" \
+            -e SESSION_SECRET="$SESSION_SECRET" \
+            -e RATE_LIMIT_HMAC_SECRET="$RATE_LIMIT_HMAC_SECRET" \
+            -e RESEND_API_KEY=re_ci_synthetic_0123456789abcdef \
+            -e "EMAIL_FROM=NORUS CI <noreply@ci.norus.invalid>"
+
+          assert_fails_closed "missing Resend configuration" \
+            "${BASE_ARGS[@]}" \
+            -e SESSION_SECRET="$SESSION_SECRET" \
+            -e RATE_LIMIT_HMAC_SECRET="$RATE_LIMIT_HMAC_SECRET" \
+            -e STORAGE_PROVIDER=s3 \
+            -e S3_ENDPOINT=https://s3.invalid \
+            -e S3_BUCKET=norus-ci-synthetic \
+            -e S3_ACCESS_KEY_ID=ci_synthetic_key_id \
+            -e S3_SECRET_ACCESS_KEY=ci_synthetic_secret_key
+
+      - name: Apply PostgreSQL schema via image and run live container smoke + shutdown verification
+        run: |
+          SESSION_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          RATE_LIMIT_HMAC_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          while [ "$RATE_LIMIT_HMAC_SECRET" = "$SESSION_SECRET" ]; do
+            RATE_LIMIT_HMAC_SECRET="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          done
+
+          CONTAINER_NAME="norus-quoteflow-smoke-${GITHUB_RUN_ID:-local}"
+          cleanup() {
+            echo "=== Container logs ==="
+            docker logs "$CONTAINER_NAME" 2>&1 || true
+            docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run --rm --network host \
+            -e SQL_HOST=127.0.0.1 \
+            -e SQL_PORT=5432 \
+            -e SQL_USER=postgres \
+            -e SQL_PASSWORD=ci_test_password \
+            -e SQL_DB_NAME=quoteflow_test \
+            -e SQL_SSL=false \
+            norus-quoteflow:ci \
+            node --import tsx scripts/apply-pg-migrations.ts --apply
+
+          docker run -d --name "$CONTAINER_NAME" --network host \
+            -e NODE_ENV=production \
+            -e CSP_MODE=enforce \
+            -e PORT=3000 \
+            -e APP_URL=http://127.0.0.1:3000 \
+            -e SESSION_SECRET="$SESSION_SECRET" \
+            -e RATE_LIMIT_HMAC_SECRET="$RATE_LIMIT_HMAC_SECRET" \
+            -e SQL_HOST=127.0.0.1 \
+            -e SQL_PORT=5432 \
+            -e SQL_USER=postgres \
+            -e SQL_PASSWORD=ci_test_password \
+            -e SQL_DB_NAME=quoteflow_test \
+            -e SQL_SSL=false \
+            -e STORAGE_PROVIDER=s3 \
+            -e S3_ENDPOINT=https://s3.invalid \
+            -e S3_BUCKET=norus-ci-synthetic \
+            -e S3_ACCESS_KEY_ID=ci_synthetic_key_id \
+            -e S3_SECRET_ACCESS_KEY=ci_synthetic_secret_key \
+            -e RESEND_API_KEY=re_ci_synthetic_0123456789abcdef \
+            -e "EMAIL_FROM=NORUS CI <noreply@ci.norus.invalid>" \
+            -e MAINTENANCE_INTERVAL_MINUTES=0 \
+            norus-quoteflow:ci
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if [ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || echo false)" != "true" ]; then
+              echo "Container exited unexpectedly during startup."
+              exit 1
+            fi
+            if curl -fsS --max-time 5 http://127.0.0.1:3000/api/health > /tmp/docker-health.json; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          test "$READY" -eq 1
+          grep -q '"status":"ok"' /tmp/docker-health.json
+
+          ROOT_STATUS="$(curl -sS -o /tmp/docker-root.html -D /tmp/docker-root.headers -w '%{http_code}' --max-time 5 http://127.0.0.1:3000/)"
+          test "$ROOT_STATUS" = "200"
+          grep -iq '^content-security-policy:.*default-src' /tmp/docker-root.headers
+
+          HEALTH_STATUS="starting"
+          for _ in $(seq 1 45); do
+            HEALTH_STATUS="$(docker inspect --format '{{.State.Health.Status}}' "$CONTAINER_NAME")"
+            if [ "$HEALTH_STATUS" = "healthy" ]; then
+              break
+            fi
+            sleep 2
+          done
+          echo "Container Docker HEALTHCHECK status: $HEALTH_STATUS"
+          test "$HEALTH_STATUS" = "healthy"
+
+          docker stop -t 15 "$CONTAINER_NAME"
+          STILL_RUNNING="$(docker inspect --format '{{.State.Running}}' "$CONTAINER_NAME")"
+          EXIT_CODE="$(docker inspect --format '{{.State.ExitCode}}' "$CONTAINER_NAME")"
+          echo "Post-stop Running=$STILL_RUNNING ExitCode=$EXIT_CODE"
+          test "$STILL_RUNNING" = "false"
+          test "$EXIT_CODE" = "0"
+          docker logs "$CONTAINER_NAME" 2>&1 | grep -q '"event":"server_shutdown_initiated"'
