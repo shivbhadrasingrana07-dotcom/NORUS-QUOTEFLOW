@@ -1,109 +1,73 @@
-# NORUS QUOTEFLOW — Phase 3 Gemini Extraction Cost & Accuracy Benchmark Plan
+# NORUS QUOTEFLOW — Phase 3 Gemini Extraction Cost, Privacy & Benchmark Plan (Phase 3A Corrected)
 
-**Active Model Pinned in Code:** `gemini-4-hydrogen` (`server/geminiExtractor.ts:32`)  
-**Current Execution Status:** **`UNVERIFIED`** (`costVerified: false` in `server/usagePolicy.ts:795`; zero live Gemini API calls executed during Phase 3 read-only audit)  
-**Verified Official Model Pricing (2026-12-09):**
-- **`gemini-4-hydrogen` (Preview / Configured):** **$1.50 / 1M** input tokens, **$7.50 / 1M** output tokens (including thinking tokens), **$0.075 / 1M** cached input tokens.
-- **`gemini-3.8-flash` (Fallback Lower-Cost Comparison Model):** **$0.75 / 1M** input, **$3.75 / 1M** output introductory through Dec 31, 2026 (increasing to **$1.50 / $7.50** Jan 1, 2027).
+**Exact Configured Model ID:** `gemini-4-hydrogen` (`server/geminiExtractor.ts:32`)  
+**Exact Configured API Endpoint:** **Gemini Developer API (`generativelanguage.googleapis.com`)** via `new GoogleGenAI({ apiKey })` (`server/geminiExtractor.ts:153-160`; omits `vertexai: true` and `location`)  
+**Current Execution Status:** **`UNVERIFIED`** (`costVerified: false` in `server/usagePolicy.ts:795`; zero live Gemini API calls executed)  
 
-> **Strict Rule:** Do **NOT** execute this benchmark against real customer or supplier quotations. All 10 documents below must be synthetic fixtures created by internal QA/engineers with zero customer PII/GSTINs/confidential pricing.
+> **Strict Rule:** Do **NOT** execute this benchmark against real customer/supplier quotations. Use only synthetic non-customer fixtures (`BM-01`..`BM-10`).
 
 ---
 
-## 1. Why Benchmarking Before Customer Launch Is Mandatory
+## 1. Privacy, Retention, Residency & Pricing Facts (Section C)
 
-1. Multimodal PDF ingestion consumes image/page tokens per PDF page plus JSON schema output (`responseSchema` in `server/geminiExtractor.ts:862-921`) and any internal thinking tokens (`thoughtsTokenCount`).
-2. Existing tier quotas (`60` Starter / `250` Professional / `800` Business in `server/usagePolicy.ts:56-79`) are explicitly tagged `isUnvalidatedHypothesis: true`.
-3. `AI_MONTHLY_TOKEN_BUDGET` defaults to unlimited (`null`) unless calibrated from empirical token telemetry (`ai_token_usage_logs`).
+| Dimension | Verified Facts for Current Setup (Paid-Tier Developer API) | Required Upgrade for India-Only Residency / ZDR |
+| :--- | :--- | :--- |
+| **Paid-Tier Data-Use Policy** | Google states Paid-Tier API inputs and outputs are **not used to train or fine-tune foundation models** (unlike Free Tier). | Same non-training guarantee under Google Cloud Enterprise terms. |
+| **Data Retention & Abuse Monitoring** | **NOT Zero Data Retention (ZDR).** Paid-tier prompts, uploaded supplier quotation PDFs/images, and outputs are retained for **55 days** for safety/abuse monitoring; flagged items may receive authorized human review. | **Vertex AI** offers formal ZDR / customer-controlled logging exclusions under Enterprise Cloud approval. |
+| **Temporary Processing & Storage** | Processed and transiently cached/logged across global Google infrastructure. | Pinned to **`asia-south1` (Mumbai)** when `vertexai: true, location: 'asia-south1'` is configured. |
+| **India-Only Residency Guarantee** | **NO.** Paid-tier data protection **does NOT guarantee India-only processing**. | **YES** (Vertex AI `asia-south1` regional processing commitment). |
+| **Verified Official Pricing (`gemini-4-hydrogen`)** | Global Standard Paid Tier: **$1.50 / 1M input tokens**, **$0.075 / 1M cached input**, **$7.50 / 1M output tokens** (incl. reasoning/thinking tokens). | Vertex AI regional endpoints may incur slight regional surcharge (**exact `asia-south1` surcharge `UNVERIFIED`**). |
+| **Actual Token Usage & Per-Quote Cost** | **`UNVERIFIED`** — zero live extractions executed. Placeholder assumptions (`~$0.01875` / `₹1.58`) are **NOT verified bills**. | **`UNVERIFIED`** until staging benchmark runs. |
 
 ---
 
-## 2. Synthetic Indian Manufacturing Benchmark Suite (10 Documents)
+## 2. Retry, Timeout & Telemetry Accounting Analysis (`E.8`)
 
-Every document targets a distinct real-world Indian SME quotation pattern (Valves/Pumps, Precision Engineering, Auto-Components):
+Inspected from `server/geminiExtractor.ts:667-720, 926-939`, `server.ts:2835-2938`, and `server/pgStore.ts:4256-4323, 4632-4663`:
+- **What Works:** Valid extractions and malformed-JSON responses (`HTTP 502`, line `936`) attach `usageMetadata` and persist `promptTokenCount`, `candidatesTokenCount`, `thoughtsTokenCount`, and `totalTokenCount` into `ai_token_usage_logs`.
+- **Confirmed Accounting Gap (`E.8` — Status: OPEN):**
+  1. `callWithTimeoutAndRetry()` retries `429`/`503`/`ECONNRESET` up to `AI_MAX_RETRIES=2` (`3` total attempts) and aborts on `45s` timeout (`504`). When upstream throws or times out after `45s`, `usageMetadata` is absent, so `server.ts:2917-2924` logs `usageAvailable: false` (`null` tokens, incrementing `unavailableEventsCount`) — even if Google's upstream endpoint already billed input/thinking tokens before timing out!
+  2. Live telemetry during the benchmark must explicitly inspect whether `usageMetadata.totalTokenCount` already includes `thoughtsTokenCount` or whether `candidatesTokenCount` excludes it, preventing double-counting or under-counting in COGS math.
 
-| Case ID | Segment & Format | Pages / Size Target | Complexity & Trap Features Tested | Expected Line Count |
+---
+
+## 3. Synthetic Indian Manufacturing Benchmark Suite (10 Documents)
+
+| Case ID | Segment & Format | Pages / Size | Features & Accounting Scenarios Tested | Expected Lines |
 | :--- | :--- | :---: | :--- | :---: |
-| **BM-01** | Industrial Valve — Clean Digital PDF | 1 page | Single-page GST (`CGST 9% + SGST 9%`), Ex-Works Pune, clear UOM (`Nos`) | 4 |
-| **BM-02** | Precision CNC Fasteners — Multi-page PDF | 4 pages | `Box of 50 Nos` pack UOM conversion (`uomConversionFactor: 50`), page-break table | 18 |
-| **BM-03** | Centrifugal Pumps — PDF with Intentional Arithmetic Error | 2 pages | Vendor printed qty x rate != printed `lineTotalQuoted` (tests verbatim extract + deterministic math flag) | 6 |
-| **BM-04** | Auto-Components — Scanned / Mobile Photo PDF (Skewed, Stamp) | 2 pages | Rotated stamp, handwritten P&F surcharge, `IGST 18%`, freight `"extra at actuals"` (`missingFreightWarning=true`) | 8 |
-| **BM-05** | Foundry Casting — Dense Multi-Line PDF Near Limit | 10 pages | 45+ line items, partial items omitted (`not_quoted`), alternate metallurgy spec (`alternate_spec`) | 45 |
-| **BM-06** | Fasteners & Seals — Vendor Excel Workbook (`.xlsx`) | 2 sheets | Processed via isolated `spreadsheetWorker.mjs` (0 PDF image tokens; formula values extracted) | 22 |
-| **BM-07** | Legacy Supplier Format — `.csv` Export | 1 file | Quoted commas, INR currency prefix, `"per Set"`, discounts per line | 12 |
-| **BM-08** | Import Gearboxes — Multi-Currency (`USD`) PDF | 2 pages | `USD` unit rates, `taxIncludedInRates=false`, sea freight + packing charges | 5 |
-| **BM-09** | WhatsApp / Plain Email Quote Paste (`rawEmailText`) | Text (~1.8 KB) | Informal Indian SME style: `"SS316 Flange 2 inch @ 1450/- + GST 18% extra, delivery 3 wks"` | 6 |
-| **BM-10** | Adversarial / Boundary Rejection Test | 30-page PDF + `.xlsm` | Verifies `AI_MAX_PDF_PAGES=25` rejects with `HTTP 422` & `.xlsm` rejects `HTTP 415` at **$0 Gemini cost** | 0 (Rejected) |
+| **BM-01** | Industrial Valve — Clean Digital PDF | 1 page | Single-page GST (`CGST 9% + SGST 9%`), Ex-Works Pune, `Nos` | 4 |
+| **BM-02** | CNC Fasteners — Multi-page PDF | 4 pages | Pack conversion (`Box of 50 Nos` -> `uomConversionFactor: 50`), page breaks | 18 |
+| **BM-03** | Centrifugal Pumps — Intentional Math Error PDF | 2 pages | Vendor printed rate x qty != line total (tests verbatim extract + math flag) | 6 |
+| **BM-04** | Auto-Components — Scanned / Mobile PDF | 2 pages | Skewed scan, stamp, handwritten P&F, `IGST 18%`, freight `"at actuals"` | 8 |
+| **BM-05** | Foundry Casting — Dense Multi-Page PDF | 10 pages | 45+ lines, omitted items (`not_quoted`), `alternate_spec` | 45 |
+| **BM-06** | Fasteners & Seals — Vendor `.xlsx` Workbook | 2 sheets | Isolated `spreadsheetWorker.mjs` row extraction (no PDF image tokens) | 22 |
+| **BM-07** | Legacy Supplier — `.csv` Export | 1 file | Quoted commas, INR symbols, per-line discounts | 12 |
+| **BM-08** | Import Gearboxes — Multi-Currency (`USD`) PDF | 2 pages | `USD` rates, sea freight + packing charges | 5 |
+| **BM-09** | WhatsApp / Plain Email Quote (`rawEmailText`) | ~1.8 KB | Informal SME text (`"SS316 Flange 2 inch @ 1450/- + GST 18% extra"`) | 6 |
+| **BM-10** | Boundary & Security Rejection Test | 30-pg PDF + `.xlsm` | Verifies `AI_MAX_PDF_PAGES=25` (`422`) & `.xlsm` (`415`) reject at **$0 AI cost** | 0 |
 
 ---
 
-## 3. Required Telemetry Schema & Per-Extraction Cost Formula
+## 4. Per-Extraction Cost Equation & Execution Protocol
 
-Record the following metrics directly from `extractQuotationWithTelemetry()` (`server/geminiExtractor.ts:741`) and `ai_token_usage_logs`:
-
-| Field Logged | Source in Codebase | Unit |
-| :--- | :--- | :--- |
-| `promptTokenCount` | `tokenUsage.promptTokenCount` | tokens |
-| `candidatesTokenCount` | `tokenUsage.candidatesTokenCount` | tokens |
-| `thoughtsTokenCount` | `tokenUsage.thoughtsTokenCount` | tokens |
-| `totalTokenCount` | `tokenUsage.totalTokenCount` | tokens |
-| `durationMs` | End-to-end wall latency (`extractQuotationWithTelemetry`) | ms |
-| `retryCount` | Transient `429`/`503` retries (`AI_MAX_RETRIES=2`) | integer |
-| `fieldAccuracyPct` | Field exact/tolerant match vs synthetic ground truth | `%` |
-| `humanEditFieldsCount` | Fields an engineer must manually correct in Review UI | count |
-| `costUsd` | Computed per formula below (`costVerified: true`) | USD |
-
-**Exact Cost Formula (`gemini-4-hydrogen`):**
 ```text
-input_cost_usd  = (promptTokenCount / 1,000,000) * 1.50
-output_tokens   = candidatesTokenCount + COALESCE(thoughtsTokenCount, 0)
-output_cost_usd = (output_tokens / 1,000,000) * 7.50
+-- Verify during live benchmark whether SDK output tokens = candidatesTokenCount + thoughtsTokenCount
+-- (Use totalTokenCount - promptTokenCount as conservative cross-check!)
+input_cost_usd  = (promptTokenCount / 1_000_000) * 1.50
+billed_out_toks = GREATEST(COALESCE(candidatesTokenCount,0) + COALESCE(thoughtsTokenCount,0),
+                           COALESCE(totalTokenCount,0) - COALESCE(promptTokenCount,0))
+output_cost_usd = (billed_out_toks / 1_000_000) * 7.50
 cost_per_quote_usd = input_cost_usd + output_cost_usd
-cost_per_quote_inr = cost_per_quote_usd * 84.50   -- reference rate in server/geminiExtractor.ts:36
 ```
-*(Verify in `usageMetadata` telemetry during BM-01..09 whether Gemini SDK already folds `thoughtsTokenCount` into `totalTokenCount` / `candidatesTokenCount` or reports it disjointly; use the conservative higher billing figure if ambiguous.)*
 
----
+**Execution Commands (Staging Only — After Gates `GATE-01`..`GATE-12` Pass):**
+```bash
+npm run staging:verify -- --mode=live-staging --confirm-live-staging --operator-authorized --target=staging --enable-live-gemini
+RUN_LIVE_GEMINI_TESTS=true npm test
+```
+Then upload `BM-01..10` into a synthetic staging org, inspect `ai_token_usage_logs` (including `unavailable_events_count`), and purge synthetic docs via standard delete flow.
 
-## 4. Execution Procedure in Staging (Post-Provisioning Only)
-
-1. Confirm staging secrets (`GEMINI_API_KEY` from Paid Tier billing project, `AI_EXTRACTION_ENABLED=true`, `AI_MAX_PDF_PAGES=25`, `AI_MAX_OUTPUT_TOKENS=8192`, `AI_MAX_RETRIES=2`).
-2. First run the built-in automated CI calibration check:
-   ```bash
-   RUN_LIVE_GEMINI_TESTS=true npm run test
-   # OR as part of staging verification gate:
-   npm run staging:verify -- --mode=live-staging --confirm-live-staging --operator-authorized --target=staging --enable-live-gemini
-   ```
-3. Next upload synthetic fixtures `BM-01` through `BM-10` inside a dedicated `staging-benchmark-org` organization.
-4. Export summary SQL telemetry from staging DB (`ai_token_usage_logs`):
-   ```sql
-   SELECT model, outcome,
-          COUNT(*) AS runs,
-          ROUND(AVG(prompt_token_count)) AS avg_prompt_tokens,
-          ROUND(AVG(candidates_token_count)) AS avg_candidate_tokens,
-          ROUND(AVG(thoughts_token_count)) AS avg_thought_tokens,
-          ROUND(AVG(total_token_count)) AS avg_total_tokens,
-          MAX(total_token_count) AS p100_total_tokens
-   FROM public.ai_token_usage_logs
-   WHERE organization_id = '<staging-benchmark-org-id>'
-   GROUP BY model, outcome;
-   ```
-5. Purge synthetic benchmark documents afterward via standard delete flow to also verify `storage_deletion_outbox`.
-
----
-
-## 5. Acceptance Thresholds & Budget Calibration
-
-| Acceptance Gate | Threshold for Pilot Launch Sign-Off | Action If Failed |
-| :--- | :--- | :--- |
-| **Token Data Completeness** | `100%` of `BM-01..09` emit `usageAvailable = true` (`unavailableEventsCount = 0`) | Fix metadata parser before metering customer orgs |
-| **Critical Price/Qty Accuracy** | `>= 95%` accuracy on `quotedUnitRate`, `quotedQty`, `taxRatePct` on clean PDFs/XLSX (`BM-01,02,06,07`) | Tune system prompt / deterministic validation |
-| **Scanned Quote Quality (`BM-04`)** | `>= 85%` field capture + confidence `< 0.70` flagged on ambiguous stamps/rates for human review | Document human-review SOP & adjust confidence warning |
-| **Silent Fabrication Rate** | **0%** hallucinated prices (unprinted rates remain `null`) | Hard blocker — inspect prompt & `parseAndValidateAiJson` |
-| **Latency (P95)** | `<= 30s` (`< 45s` `AI_EXTRACTION_TIMEOUT_MS`) across 1–10 page quotes | Increase timeout or tune `thinking` budget if needed |
-| **Unit Economics Guard** | Mean extraction cost must preserve `> 75%` gross margin against planned SaaS tier price (`PHASE3_COST_MODEL.md`) | Lower `AI_MAX_PDF_PAGES` (`15`), cap retries, or switch model |
-
-**Calibrating `AI_MONTHLY_TOKEN_BUDGET`:**
-Set org/tier monthly token ceiling via `Math.ceil(p90_total_tokens_per_quote * tier_monthly_extraction_limit * 1.25)`. For example, if staging benchmarks measure `8,000` P90 tokens/quote:
-- **Starter (`60` extractions/mo)** soft target ceiling = `60 * 8,000 * 1.25 = 600,000 tokens/mo` (`~$0.90–$1.80` worst-case AI COGS/org).
-- **Professional (`250` extractions/mo)** = `2,500,000 tokens/mo`.
+**Pass Criteria (`GATE-13`):**
+- `100%` of `BM-01..09` emit `usageAvailable = true` (`unavailableEventsCount = 0`).
+- `>= 95%` rate/qty/tax accuracy on digital PDFs/spreadsheets (`BM-01,02,06,07`), `>= 85%` on scanned quotes (`BM-04`), and **`0%` silent price fabrication**.
+- `P95` latency `<= 30s`, `AI_MONTHLY_TOKEN_BUDGET` calibrated at `Math.ceil(p90_tokens * tier_limit * 1.25)`.

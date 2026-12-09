@@ -1,8 +1,8 @@
-# NORUS QUOTEFLOW — Phase 3 Infrastructure Architecture Blueprint
+# NORUS QUOTEFLOW — Phase 3 Infrastructure Architecture Blueprint (Phase 3A Corrected)
 
 **Target Market:** Indian Manufacturing SMEs (Valves & Pumps, Precision Engineering, Auto-Components)  
 **Target Compute Region:** `asia-south1` (Mumbai, India)  
-**Pricing Baseline Date:** 2026-12-09 (Official Vendor Documentation)  
+**Pricing & Policy Baseline:** 2026-12-09  
 
 ---
 
@@ -19,83 +19,86 @@
                                             v
 +---------------------------------------------------------------------------------------+
 |  Google Cloud Run Service (asia-south1, Mumbai) — NORUS QUOTEFLOW Monolith            |
-|  Image: node:22-bookworm-slim (UID 1000, Port 3000, min-instances: 0 stg / 1 prod)    |
+|  Image: node:22-bookworm-slim (UID 1000, Port 3000, min=0 staging / min=1 pilot+prod) |
 |  - Serves Vite dist/ static SPA + Express /api/*                                     |
 |  - keepAliveTimeout=65s, headersTimeout=66s, TRUST_PROXY_HOPS=1                       |
 |  - Isolated Node child worker for XLSX/XLS/CSV (env stripped)                       |
-|  - Secrets injected at runtime via Google Cloud Secret Manager                        |
+|  - Secrets injected via Google Cloud Secret Manager; SQL_POOL_MAX sized to DB limit   |
 +------+--------------------+--------------------+--------------------+-----------------+
        |                    |                    |                    |
        | Unix Socket / TLS  | HTTPS + SigV4      | HTTPS JSON API     | HTTPS REST API
-       | (SQL_PG_BOUNCER)   | Presigned URLs     |                    |
+       |                    | Presigned URLs     |                    |
        v                    v                    v                    v
 +--------------+   +------------------+  +---------------+   +------------------+
 | PostgreSQL16 |   | Private Storage  |  | Gemini API    |   | Transactional    |
-| Option A:    |   | Staging:         |  | gemini-4-     |   | Email: Resend    |
-|  Neon (SG)   |   |  Cloudflare R2   |  | hydrogen      |   | Verified Custom  |
-| Option B:    |   | Prod / India-    |  | (Server-only  |   | Domain (SPF,     |
-|  Cloud SQL   |   | strict Alt:      |  | GEMINI_API_   |   | DKIM, DMARC)     |
-|  (Mumbai)    |   |  GCS asia-south1 |  | KEY)          |   |                  |
-+------+-------+   +------------------+  +---------------+   +------------------+
+| Tiers:       |   | Option 1 (Cost): |  | Current code: |   | Email: Resend    |
+| 1. Neon Free |   |  Cloudflare R2   |  |  Developer API|   | Verified Custom  |
+|   (Synth QA) |   |  (NO India lock) |  |  (Global, 55d |   | Domain (SPF,     |
+| 2. Cloud SQL |   | Option 2 (India  |  |  abuse logs)  |   | DKIM, DMARC)     |
+|   Shared     |   |  Residency):     |  | India/ZDR Opt:|   |                  |
+|   (Parity    |   |  GCS asia-south1 |  |  Vertex AI    |   |                  |
+|   Stg ONLY)  |   |  (Mumbai S3-HMAC)|  |  (asia-south1)|   |                  |
+| 3. Cloud SQL |   +------------------+  +---------------+   +------------------+
+|   Dedicated  |
+|   Zonal/HA   |
+|  (Pilot/Prod)|
++------+-------+
        ^
-       | pg_try_advisory_lock(842910384721)
+       | pg_try_advisory_lock(842910384721)  [Direct session / Cloud SQL ONLY]
 +------+-----------------------------------------------------------------------+
 |  Cloud Scheduler (0 */6 * * *)  --->  Cloud Run Job: npm run ops:maintenance |
-|  (Sets MAINTENANCE_INTERVAL_MINUTES=0 on web containers)                     |
-+------------------------------------------------------------------------------+
-       ^
-       | Firebase Auth Identity (checkRevoked=true via Identity Toolkit IAM)
-+------+-----------------------------------------------------------------------+
-|  Firebase Authentication (Google OAuth + Email/Password + Authorized Domains)|
-|  Cloud Logging (50 GiB free) + Cloud Monitoring (/api/health/ready uptime)   |
-|  Optional ERROR_WEBHOOK_URL (3s timeout, secret-redacted 500 alerts)         |
+|  (Web containers set MAINTENANCE_INTERVAL_MINUTES=0)                         |
 +------------------------------------------------------------------------------+
 ```
 
 ---
 
-## 2. Database Comparison: Cloud SQL PostgreSQL 16 vs Neon PostgreSQL
+## 2. Environment-Tiered Database Architecture & Cloud SQL SLA Correction (Section A)
 
-| Evaluation Criterion | **Option A: Neon PostgreSQL (Free / Launch)** | **Option B: GCP Cloud SQL PG 16 (`db-f1-micro` / `db-g1-small`)** |
+**Critical Google Cloud SQL SLA Rule:** Shared-core instances (`db-f1-micro` and `db-g1-small`) are **explicitly excluded from the Google Cloud SQL SLA** (zero financial uptime guarantee, throttled shared CPU, low `max_connections`: **`25`** and **`50`** respectively). **Shared-core instances MUST NOT be used for paying customer pilots or production.** Formal **99.95% SLA** requires **Dedicated-Core Cloud SQL Enterprise configured with Regional High Availability (HA)** (`Enterprise Plus` HA offers `99.99%`).
+
+| Environment Stage | Recommended Database | Machine / Tier Spec | `max_connections` & App `SQL_POOL_MAX` | SLA Coverage | Estimated Infra Delta / Reasoning |
+| :--- | :--- | :--- | :---: | :---: | :--- |
+| **1. Synthetic Dev / Ephemeral QA Staging** | **Neon Free** (`aws-ap-southeast-1`, SG) *(OR Cloud SQL `db-f1-micro` if zero SG cross-border needed)* | `1 GB` storage, `100` CU-hrs/mo, 5-min auto-suspend | Neon `-pooler` (`SQL_POOL_MAX=5`); direct host for `ops:maintenance` | **None** | **$0/mo** (Neon Free). Strictly synthetic data only; `~50–70ms` SG RTT and 6-hour history limit. |
+| **2. Parity Staging (Pre-Cutover Mirror)** | **Cloud SQL PG 16 (`asia-south1`)** | `db-f1-micro` (`~0.6 GB` RAM) or `db-g1-small` (`~1.7 GB` RAM), 10 GB SSD | `25` (`f1-micro`) / `50` (`g1-small`); set **`SQL_POOL_MAX=5`**, `max-instances <= 3` | **None (Shared-core excluded)** | **`~$10–$31/mo`** (`f1-micro` `~$7.67` compute / `g1-small` `~$25.55` + SSD/PITR). Mirrors Cloud SQL Auth Proxy Unix socket & `<2ms` Mumbai latency without real customer data. |
+| **3a. Controlled Pilot (Internal / Beta Tolerance)** | **Cloud SQL PG 16 (`asia-south1`) — Dedicated Zonal** | **`db-custom-1-3840`** (`1` dedicated vCPU, `3.75 GiB` RAM, 20 GB SSD, 7d PITR) | **`100`** default; set `SQL_POOL_MAX=8`, `max-instances <= 6` | **Zonal Dedicated (No Regional HA 99.95% SLA)** | **`~$67–$71/mo`** *(Est. `~1.25×` US base `$0.0413/vCPU-hr + $0.007/GiB-hr` + SSD/PITR)*. Eliminates noisy-neighbor CPU throttling; acceptable ONLY if pilot agreement explicitly allows zonal maintenance/outage windows. |
+| **3b. Controlled Paid Pilot (SLA-Backed) & Production Pilot** | **Cloud SQL PG 16 (`asia-south1`) — Dedicated Regional HA** | **`db-custom-1-3840` Regional HA** (`1` vCPU, `3.75 GiB` RAM, active standby across 2 Mumbai zones, 14d PITR) | **`100`** default; `SQL_POOL_MAX=8` | **Yes — 99.95% Cloud SQL SLA** | **`~$132–$138/mo`** *(Est. `2×` zonal compute for active HA standby + HA SSD/backups)*. **Minimum recommended baseline for SLA-committed paying SMEs.** |
+| **4. Growth / Scale Production** | **Cloud SQL PG 16 (`asia-south1`) — Dedicated Regional HA** | **Growth:** `db-custom-2-7680` HA (`2` vCPU, `7.5 GiB` RAM)<br>**Scale:** `db-custom-4-15360` HA (`4` vCPU, `15 GiB` RAM) | Growth **`200+`** / Scale **`400+`** *(tune flag + RAM safely)*; `SQL_POOL_MAX=10` | **Yes — 99.95% Cloud SQL SLA** | Growth **`~$260–$275/mo`**; Scale **`~$520–$560/mo`** *(Est. Mumbai dedicated rates; verify exact SKUs in GCP Calculator)*. |
+
+> **Connection Pool Sizing Formula (`src/db/index.ts:91-233`):** Always enforce `(Cloud Run max_instances * SQL_POOL_MAX) + 10 (jobs/admin CLI) <= (DB max_connections * 0.80)`. Using default `SQL_POOL_MAX=10` on `db-f1-micro` (`max_connections=25`) with `max-instances=3` risks `too many clients` crashes; set **`SQL_POOL_MAX=5`** on small staging containers.
+
+---
+
+## 3. Object Storage & Jurisdiction Comparison (Section B)
+
+`server/objectStorage.ts` implements generic AWS Signature V4 (`S3CompatibleStorageProvider`), making Cloudflare R2 and Google Cloud Storage (GCS via S3 Interoperability HMAC keys) interchangeable via env vars.
+
+| Evaluation Dimension | **Cloudflare R2** | **Google Cloud Storage — `asia-south1` (Mumbai)** |
 | :--- | :--- | :--- |
-| **India Region Availability** | **No Mumbai region.** Closest Asia region is Singapore (`aws-ap-southeast-1`). | **Yes — `asia-south1` (Mumbai)** co-located with Cloud Run. |
-| **Network Latency to `asia-south1` Compute** | **~50–70 ms RTT** across public TLS (`SQL_SSL=true`) per query roundtrip. | **< 2 ms** over private Cloud SQL Auth Proxy Unix socket (`/cloudsql/...`). |
-| **Connection Pooling** | Built-in PgBouncer (`-pooler` hostname). Supported natively by `src/db/index.ts` (`isPgBouncerPoolerHost` omits startup `statement_timeout`). | Direct socket/private IP pool (`SQL_POOL_MAX=10`, clamped `1..50`) with Cloud SQL Auth Proxy. |
-| **Cold Start / Auto-Suspend** | Free tier suspends compute after 5 min idle (**~500ms–2s wake latency**). Paid Launch allows disable/longer idle. | Always running (no cold suspend on Cloud SQL; billed continuously). |
-| **Point-in-Time Recovery (PITR) & Backups** | Free: **6-hour** restore history (`1 GB` storage cap, `100 CU-hr/mo`). Launch: **up to 7 days** PITR (`$0.35/GB-mo` + `$0.20/GB-mo` history). Scale: up to 30 days. | Configurable **7–35 days** automated daily backups + continuous WAL PITR (`~$0.08/GB-mo` backups, `~$0.17–$0.19/GiB-mo` SSD). |
-| **Uptime SLA** | Free/Launch: No financial SLA; Enterprise/Scale custom/higher availability. | Zonal `db-f1-micro` / `db-g1-small`: **No financial uptime SLA**; **Regional HA (Enterprise/Plus `>=1 vCPU`)**: **99.95% SLA**. |
-| **Verified Baseline Monthly Cost** | **$0/mo** (Free tier) for early staging; **$5–$25/mo** (Launch low usage at `$0.106/CU-hr`). | **`~$9–$12/mo`** (`db-f1-micro` + 10 GB SSD + backups); **`~$28–$31/mo`** (`db-g1-small` zonal); **`~$90–$140+/mo`** dedicated Regional HA. |
-| **Recommended Environment Fit** | **Low-cost Ephemeral / Early QA Staging** (zero fixed DB bill while validating flows). | **Pre-Production Staging Parity & Production** (Indian residency, `<2ms` latency, Cloud IAM Auth Proxy). |
-
-> **Architecture Decision:**
-> - **Minimum-Cost Staging Path:** Cloud Run (`asia-south1`, `min-instances=0`) + **Neon Free (`aws-ap-southeast-1`)** + **Cloudflare R2 Free** + **Resend Free** + **Firebase Auth Free** = **~$0.50/mo** (essentially Secret Manager tiny overage + negligible Cloud Run/Gemini test tokens). Accept 50–70ms DB RTT and 6h free PITR strictly for non-customer synthetic staging.
-> - **Production-Ready & Enterprise-Parity Staging Path:** Cloud Run (`asia-south1`, `min-instances=1` in prod) + **Cloud SQL PG 16 (`asia-south1`)** (`db-f1-micro` in staging, `db-g1-small` or Regional HA `db-custom` in production) + **Cloudflare R2** (or **GCS `asia-south1` Mumbai** when Indian data-residency is contractually required).
+| **Hard Jurisdictional Restrictions Supported** | **ONLY `eu` (EU), `us` (United States), and `fedramp` (Enterprise only).** | **Native regional bucket pinning in `asia-south1` (Mumbai, India)** with GCP Cloud DPA & Organization Policy location constraints. |
+| **India Residency Status** | **NO India-only residency guarantee.** `apac` is a **Location Hint only** (best-effort latency routing across Asia-Pacific). Does not legally or technically restrict storage/edge processing to India. | **Guaranteed India (`asia-south1`) at-rest residency** inside Mumbai zones (dual-zone/regional). |
+| **Processing & Edge Exposure** | S3 API termination and Cloudflare edge network may handle metadata/requests outside India; Cloudflare bills from US/global entity (18% GST RCM consideration for Indian B2B). | Direct regional endpoint within Google Cloud India architecture; billed by Google Cloud India Pvt Ltd (domestic 18% GST with ITC). |
+| **Free Tier** | **10 GB/mo**, **1M** Class A, **10M** Class B ops, **$0 egress**. | Always Free (`5 GB`) applies **only to `us-east1`/`us-west1`/`us-central1` — NO free tier in Mumbai (`asia-south1`)**. |
+| **Verified Pricing (Dec 2026)** | `$0.015/GB-mo` (`$0.0185/GB-mo` eff. Jan 1, 2027 new / Mar 15, 2027 existing); `$4.50/1M` Class A; `$0.36/1M` Class B; **$0 egress**. | **`~$0.026/GB-mo`** Standard Mumbai + **`$0.085/GB`** internet egress (`0–10 TB` tier) + Class A/B ops (`$0.05/10k` Class A, `$0.004/10k` Class B). |
+| **Code & CORS Behavior (`server/objectStorage.ts`)** | Supports path-style (`endpoint/bucket/key`). Requires bucket CORS `GET`/`HEAD` from `APP_URL` and seeding `0`-byte `.healthcheck` object if `ListBucket` omitted. | Works via `https://storage.googleapis.com` with GCS Interoperability HMAC keys; requires bucket CORS `GET`/`HEAD` from `APP_URL` and `.healthcheck` seeding check. |
+| **Recommended Use** | **Minimum-Cost Synthetic Staging** and SMEs with **no India-residency contractual clause**. | **India-Residency Strict Production / Enterprise Indian SMEs** requiring Mumbai-locked document storage. |
 
 ---
 
-## 3. Storage Comparison: Cloudflare R2 vs GCS (`asia-south1`) vs AWS S3 (`ap-south-1`)
+## 4. AI Extraction Endpoint Architecture (Section C Summary)
 
-`server/objectStorage.ts` speaks standard AWS Signature V4 (`S3CompatibleStorageProvider`), making R2, GCS (via S3 Interoperability HMAC keys), and AWS S3 interchangeable through environment variables.
-
-| Dimension | **Cloudflare R2 (Recommended Low-Cost Default)** | **Google Cloud Storage `asia-south1` (India Residency Option)** | **AWS S3 `ap-south-1` (Mumbai Alternative)** |
-| :--- | :--- | :--- | :--- |
-| **India Region Pinning** | Default `'auto'` location hint (`apac` hint available, **no strict Mumbai country lock**). | **Guaranteed `asia-south1` (Mumbai)** India residency. | **Guaranteed `ap-south-1` (Mumbai)** India residency. |
-| **Free Tier** | **10 GB/mo** storage, **1M** Class A ops, **10M** Class B ops, **$0 egress**. | 5 GB-mo Always Free applies only to `us-east1`/`us-west1`/`us-central1` (**none in Mumbai**). | 12-month new-account free tier only (`5 GB`). |
-| **Unit Cost (Dec 2026 Verified)** | **$0.015/GB-mo** (`$0.0185/GB-mo` effective Jan 1, 2027 new / Mar 15, 2027 existing); **$0.00 egress**. | **`~$0.026/GB-mo`** Standard Mumbai + **`$0.085/GB`** internet egress (0–10 TB). | `~$0.025/GB-mo` Standard Mumbai + `$0.109/GB` internet egress (`>100 GB`). |
-| **Integration Notes** | Path-style URLs work natively (`https://<ACCT>.r2.cloudflarestorage.com`); configure CORS `GET` from `APP_URL`. | Requires GCS **Cloud Storage Interoperability HMAC keys** (`https://storage.googleapis.com`, path-style works cleanly). | Native path-style/SigV4; beware `ListBucket` omission causing `403` vs `404` on `.healthcheck`. |
+- **Current Repo Implementation (`server/geminiExtractor.ts:32, 153-160`):**
+  - Model ID: **`gemini-4-hydrogen`**.
+  - Client call: `new GoogleGenAI({ apiKey })` -> defaults to **Gemini Developer API (`generativelanguage.googleapis.com`)**, **NOT** Vertex AI `asia-south1`.
+  - **Consequence:** Paid-Tier Google AI Studio keys stop model training on prompts, **but retain requests for 55 days globally for abuse monitoring and provide NO India-only processing guarantee.**
+  - **India-Residency / Zero Data Retention Upgrade Path:** If enterprise Indian buyers mandate Mumbai AI processing and zero 55-day retention logs, upgrade `getGeminiClient()` to **Vertex AI (`vertexai: true, location: 'asia-south1'`)** via Cloud Run ADC IAM + GCP Zero Data Retention approval (`PHASE3_SECURITY_AND_DATA_FLOW.md`).
 
 ---
 
-## 4. Component-by-Component Specification & Environment Matrix
+## 5. Recommended Architecture Decision Matrix
 
-| Component | Staging Baseline Config | Production Baseline Config | Key Security & Ops Controls | Failure Mode & Fallback |
-| :--- | :--- | :--- | :--- | :--- |
-| **Compute (Cloud Run)** | `asia-south1`, 1 vCPU, 512 MiB–1 GiB RAM, `min=0`, `max=3`, concurrency `40`, req timeout `120s`, `MAINTENANCE_INTERVAL_MINUTES=0`. | `asia-south1`, 1–2 vCPU, 1 GiB RAM, `min=1`, `max=10`, concurrency `50`, `--cpu-boost`, `MAINTENANCE_INTERVAL_MINUTES=0`. | Non-root UID `1000`, `NODE_ENV=production`, `DEMO_MODE=false`, `CSP_MODE=enforce`, `COOKIE_SAMESITE=lax`, `TRUST_PROXY_HOPS=1`. | Container crash/unhealthy -> Cloud Run routes to healthy instance; `SIGTERM` drains up to 10s + `pool.end()`. |
-| **Database (PostgreSQL 16)** | Neon Free (`-pooler`) OR Cloud SQL `db-f1-micro` (`asia-south1`), 10 GB SSD, `SQL_POOL_MAX=10`. | Cloud SQL PG 16 (`db-g1-small` pilot -> Regional HA 2 vCPU+ for SLA), 20+ GB SSD autoscale, 7–30d PITR. | Dedicated non-superuser app role (`SQL_USER`); separate admin role (`SQL_ADMIN_USER`) for DDL only; TLS or Unix socket. | `SQL_QUERY_TIMEOUT_MS=30000` prevents pileups; PgBouncer auto-detected on `-pooler`. |
-| **Private Storage** | Cloudflare R2 bucket `norus-quoteflow-staging`, Block Public Access ON, bucket CORS `GET` from staging `APP_URL`. | R2 `norus-quoteflow-prod` (or GCS `asia-south1` if India lock required), Object Versioning ON, lifecycle rules. | Keys scoped `orgs/<org>/docs/<doc>/<file>`; signed GET `300s`; `storage_deletion_outbox` retries failures. | Outbox retries up to 10x with DB reference guard; upload rollback deletes object on DB error. |
-| **Auth (Firebase)** | Existing project `favorable-emblem-zxq1s`; add `staging.<domain>` to Authorized Domains; SA Identity Toolkit IAM. | Dedicated production Firebase project recommended (clean tenant/user isolation from staging QA testers). | `FIREBASE_CHECK_REVOKED=true` mandatory in `server/firebase-admin.ts`; token `aud`/`iss` strictly checked. | Revoked Google user rejected immediately; Identity Toolkit outage falls back to valid existing Postgres session cookies. |
-| **Secrets (Secret Manager)** | Staging secrets prefix `STG_*` (`SESSION_SECRET`, `RATE_LIMIT_HMAC_SECRET`, `SQL_PASSWORD`, `S3_*`, `RESEND_API_KEY`, `GEMINI_API_KEY`, `MAINTENANCE_WEBHOOK_TOKEN`, `ERROR_WEBHOOK_URL`). | Distinct `PROD_*` secrets with zero overlap; separate IAM accessor service accounts (`sa-stg-app` vs `sa-prod-app`). | `staging:preflight` aborts if `PROD_*` variables collide with staging values; `logEvent()` redacts secret keys. | Missing secret blocks Cloud Run revision startup (fail-closed) rather than silently downgrading security. |
-| **Email (Resend)** | Verified subdomain e.g. `mail.staging.<domain>`; `APPROVED_TEST_EMAILS` restricted during QA; Free tier (`3k/mo`, `100/day`). | Verified primary domain (`mail.<domain>`); SPF + DKIM + DMARC `p=quarantine`/`reject`; Pro (`$20/mo`) above `100/day`. | Rejects `@example.com` / `.local`; `10s` timeout + `2` retries; non-blocking invite/contact audit logging. | `100/day` Free cap hits HTTP `429` if exceeded -> upgrade to Pro (`50,000/mo`) before customer spikes. |
-| **AI Extraction (Gemini)** | `GEMINI_API_KEY` (Paid Tier billing project, tight budget alert), `AI_MONTHLY_TOKEN_BUDGET` cap set from Phase 3 benchmark. | Paid Tier `GEMINI_API_KEY` with per-org quotas (`60` Starter / `250` Pro / `800` Business) + `AI_EXTRACTION_ENABLED` kill-switch. | Prompt excludes app secrets; spreadsheets parsed inside env-stripped `spreadsheetWorker.mjs`. | Toggle `AI_EXTRACTION_ENABLED=false` for instant `503` degradation; deterministic UI/manual entry keeps operating. |
-| **Scheduled Ops (Cloud Scheduler + Job)** | Cloud Run Job executing `node --import tsx scripts/run-maintenance.ts`, triggered every 6h (`0 */6 * * *`) by Cloud Scheduler. | Same isolated Cloud Run Job pattern (preferred over HTTP webhook for zero ingress exposure and `>60s` safe execution). | Advisory lock `842910384721` prevents overlapping runs cleanly. | Missed run -> next 6h trigger catches up in batches of `500`; zero silent corruption. |
-| **Observability** | Cloud Logging (JSON stdout via `logEvent`), 1 uptime check on `/api/health/ready`, `ERROR_WEBHOOK_URL` to staging Slack channel. | Cloud Logging (30d+ retention), Cloud Monitoring alert on `/api/health/ready != 200`, HTTP `5xx > 1%`, Cloud SQL CPU/disk `>80%`, outbox permanent failure alert. | `X-Request-Id` end-to-end correlation; all secrets & SQL URIs stripped before logs/webhooks. | Webhook unreachable -> `3s` abort without crashing request path; logs still persisted in Cloud Logging. |
+| Track | Compute | Database (PG 16) | Private Storage | AI Endpoint | Estimated Monthly Base (Excl. Tax) |
+| :--- | :--- | :--- | :--- | :--- | :---: |
+| **Track 1: Min-Cost Synthetic Staging** | Cloud Run `asia-south1` (`min=0`) | Neon Free (`aws-ap-southeast-1`, synthetic only) | Cloudflare R2 Free (`apac` hint, synthetic only) | Gemini Paid Dev API (`AI_MONTHLY_TOKEN_BUDGET` cap) | **`~$0.40 – $0.70` + test Gemini** |
+| **Track 2: Parity Staging (Mumbai)** | Cloud Run `asia-south1` (`min=0`) | Cloud SQL `db-f1-micro` (`asia-south1`, synthetic only) | Cloudflare R2 Free OR GCS `asia-south1` (1 GB test) | Gemini Paid Dev API | **`~$10 – $13` + test Gemini** |
+| **Track 3: Production / SLA-Backed Paid Pilot** | Cloud Run `asia-south1` (`min=1`) | **Cloud SQL `db-custom-1-3840` Regional HA** (`99.95% SLA`) *(or Zonal only with explicit pilot downtime waiver)* | **GCS `asia-south1`** (India residency) OR **R2** (zero-egress SME default) | **Vertex AI `asia-south1`** (if ZDR/India lock required) or Gemini Paid Dev API | **`~$148 – $160` + AI usage** *(HA)* / `~$82 – $93` *(Zonal non-SLA beta)* |
