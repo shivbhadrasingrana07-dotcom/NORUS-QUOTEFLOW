@@ -203,6 +203,18 @@ test('runtime packaging, lockfile sync, and graceful server lifecycle contracts 
   );
   assert.equal(pkg.devDependencies.tsx, undefined);
 
+  for (const buildOnlyPkg of ['vite', '@vitejs/plugin-react', '@tailwindcss/vite', 'drizzle-kit']) {
+    assert.equal(
+      pkg.dependencies[buildOnlyPkg],
+      undefined,
+      `${buildOnlyPkg} must not be in runtime dependencies`
+    );
+    assert.ok(
+      pkg.devDependencies[buildOnlyPkg],
+      `${buildOnlyPkg} must remain in devDependencies`
+    );
+  }
+
   const lock = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), 'package-lock.json'), 'utf8')
   ) as {
@@ -342,12 +354,38 @@ test('frontend ErrorBoundary and keyboard/ARIA accessibility contracts hold', ()
   assert.ok(publicLayoutTsx.includes('id="main-content"'));
 });
 
-test('container packaging assets (Dockerfile, .dockerignore, favicon) follow production hardening', () => {
+test('container packaging and CI workflow contracts preserve build devDeps and omit-dev runtime', () => {
   const dockerfile = fs.readFileSync(path.resolve(process.cwd(), 'Dockerfile'), 'utf8');
   assert.ok(dockerfile.includes('NODE_ENV=production'));
+  assert.ok(dockerfile.includes('npm ci --include=dev --ignore-scripts'));
   assert.ok(dockerfile.includes('npm ci --omit=dev --ignore-scripts'));
   assert.ok(dockerfile.includes('USER node'));
   assert.ok(dockerfile.includes('HEALTHCHECK'));
+
+  const ciWorkflow = fs.readFileSync(
+    path.resolve(process.cwd(), '.github/workflows/ci.yml'),
+    'utf8'
+  );
+  const includeDevCount = (ciWorkflow.match(/npm ci --include=dev/g) || []).length;
+  assert.equal(
+    includeDevCount,
+    3,
+    'Expected verify, browser-e2e, and prod-csp-pg-e2e jobs to run npm ci --include=dev'
+  );
+  assert.equal(
+    /^\s*run:\s*npm ci\s*$/m.test(ciWorkflow),
+    false,
+    'CI jobs must not invoke bare `npm ci` without --include=dev'
+  );
+  assert.equal(
+    ciWorkflow.includes('npm install --no-save playwright'),
+    false,
+    'Playwright install must pass --include=dev so NODE_ENV=production never prunes Vite before build'
+  );
+  assert.equal(
+    (ciWorkflow.match(/npm install --no-save --include=dev playwright/g) || []).length,
+    2
+  );
 
   const dockerignore = fs.readFileSync(path.resolve(process.cwd(), '.dockerignore'), 'utf8');
   assert.ok(dockerignore.includes('.env'));

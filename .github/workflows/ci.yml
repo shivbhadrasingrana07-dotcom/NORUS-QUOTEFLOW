@@ -54,8 +54,8 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies (strict lockfile validation)
-        run: npm ci
+      - name: Install dependencies (strict lockfile validation, including devDependencies)
+        run: npm ci --include=dev
 
       - name: Apply, verify idempotency, rollback, and re-apply consolidated PostgreSQL migrations
         env:
@@ -169,12 +169,12 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Install dependencies (including devDependencies)
+        run: npm ci --include=dev
 
       - name: Install Playwright Chromium for headless browser E2E
         run: |
-          npm install --no-save playwright
+          npm install --no-save --include=dev playwright
           npx playwright install --with-deps chromium
 
       - name: Run isolated DEMO_MODE browser E2E workflow
@@ -269,12 +269,12 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install dependencies (strict lockfile validation)
-        run: npm ci
+      - name: Install dependencies (strict lockfile validation, including devDependencies for Vite build)
+        run: npm ci --include=dev
 
       - name: Install Playwright Chromium for production CSP browser E2E
         run: |
-          npm install --no-save playwright
+          npm install --no-save --include=dev playwright
           npx playwright install --with-deps chromium
 
       - name: Apply consolidated PostgreSQL migrations
