@@ -6,22 +6,35 @@ import { validateUploadedFile, sanitizeFilename } from '../server/fileSecurity.t
 import {
   buildQuotationFromExtraction,
   colIndexToLetter,
+  estimatePdfPageCount,
   ExtractionServiceError,
   extractQuotationWithGemini,
   parseAndValidateAiJson,
   parseSpreadsheetBuffer,
   parseSpreadsheetBufferIsolated,
+  validatePdfPageLimit,
 } from '../server/geminiExtractor.ts';
 import { createInitialWorkspaceState } from '../server/seedData.ts';
 import {
   DEFAULT_AI_EXTRACTION_TIMEOUT_MS,
+  DEFAULT_AI_MAX_OUTPUT_TOKENS,
+  DEFAULT_AI_MAX_PDF_PAGES,
+  DEFAULT_AI_MAX_RETRIES,
   DEFAULT_AI_MAX_TEXT_CHARS,
   MAX_AI_EXTRACTION_TIMEOUT_MS,
+  MAX_AI_MAX_OUTPUT_TOKENS,
+  MAX_AI_MAX_PDF_PAGES,
+  MAX_AI_MAX_RETRIES,
   MIN_AI_EXTRACTION_TIMEOUT_MS,
+  MIN_AI_MAX_OUTPUT_TOKENS,
+  MIN_AI_MAX_PDF_PAGES,
   MIN_AI_MAX_TEXT_CHARS,
   evaluateTokenBudget,
   isAiExtractionEnabled,
   resolveAiExtractionTimeoutMs,
+  resolveAiMaxOutputTokens,
+  resolveAiMaxPdfPages,
+  resolveAiMaxRetries,
   resolveAiMaxTextChars,
   resolveMonthlyTokenBudget,
 } from '../server/usagePolicy.ts';
@@ -198,6 +211,7 @@ test('extractQuotationWithGemini works offline with generateContentOverride and 
   ]);
 
   let capturedModel = '';
+  let capturedMaxOutputTokens: unknown;
   const extracted = await extractQuotationWithGemini({
     rfq,
     supplierId: ws.suppliers[0].id,
@@ -207,6 +221,7 @@ test('extractQuotationWithGemini works offline with generateContentOverride and 
     fileBuffer: xlsxBuffer,
     generateContentOverride: async (params) => {
       capturedModel = params.model;
+      capturedMaxOutputTokens = params.config.maxOutputTokens;
       return {
         text: JSON.stringify({
           quoteReference: 'OFFER-777',
@@ -244,6 +259,7 @@ test('extractQuotationWithGemini works offline with generateContentOverride and 
   });
 
   assert.equal(capturedModel, 'gemini-4-hydrogen');
+  assert.equal(capturedMaxOutputTokens, DEFAULT_AI_MAX_OUTPUT_TOKENS);
   assert.equal(extracted.documentKind, 'excel');
   assert.equal(extracted.sheetPreview?.[0].sheetName, 'Commercial');
   assert.equal(extracted.lines[0].mathValid, false);
@@ -748,5 +764,33 @@ test('AI operational cost safeguards parse bounded timeout, max text length, kil
     allowed: false,
     remainingTokens: 0,
   });
+
+  // Phase 2 cost controls: maxOutputTokens, PDF page limit, bounded retries
+  assert.equal(resolveAiMaxOutputTokens({}), DEFAULT_AI_MAX_OUTPUT_TOKENS);
+  assert.equal(resolveAiMaxOutputTokens({ AI_MAX_OUTPUT_TOKENS: '100' }), MIN_AI_MAX_OUTPUT_TOKENS);
+  assert.equal(resolveAiMaxOutputTokens({ AI_MAX_OUTPUT_TOKENS: '999999' }), MAX_AI_MAX_OUTPUT_TOKENS);
+  assert.equal(resolveAiMaxOutputTokens({ AI_MAX_OUTPUT_TOKENS: '4096' }), 4096);
+
+  assert.equal(resolveAiMaxPdfPages({}), DEFAULT_AI_MAX_PDF_PAGES);
+  assert.equal(resolveAiMaxPdfPages({ AI_MAX_PDF_PAGES: '0' }), DEFAULT_AI_MAX_PDF_PAGES);
+  assert.equal(resolveAiMaxPdfPages({ AI_MAX_PDF_PAGES: '1' }), MIN_AI_MAX_PDF_PAGES);
+  assert.equal(resolveAiMaxPdfPages({ AI_MAX_PDF_PAGES: '999' }), MAX_AI_MAX_PDF_PAGES);
+  assert.equal(resolveAiMaxPdfPages({ AI_MAX_PDF_PAGES: '15' }), 15);
+
+  assert.equal(resolveAiMaxRetries({}), DEFAULT_AI_MAX_RETRIES);
+  assert.equal(resolveAiMaxRetries({ AI_MAX_RETRIES: '0' }), 0);
+  assert.equal(resolveAiMaxRetries({ AI_MAX_RETRIES: '9' }), MAX_AI_MAX_RETRIES);
+
+  const syntheticTwoPagePdf = Buffer.from(
+    '%PDF-1.7\n1 0 obj << /Type /Pages /Count 2 >> endobj\n2 0 obj << /Type /Page >> endobj\n3 0 obj << /Type /Page >> endobj\n',
+    'latin1'
+  );
+  assert.equal(estimatePdfPageCount(syntheticTwoPagePdf), 2);
+  assert.doesNotThrow(() => validatePdfPageLimit(syntheticTwoPagePdf, 2));
+  assert.throws(
+    () => validatePdfPageLimit(syntheticTwoPagePdf, 1),
+    (err: unknown) => err instanceof ExtractionServiceError && err.statusCode === 422
+  );
+  assert.equal(estimatePdfPageCount(Buffer.from('%PDF-1.7\n1 0 obj\n', 'latin1')), null);
 });
 

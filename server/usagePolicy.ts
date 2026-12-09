@@ -20,6 +20,15 @@ export const MAX_AI_MAX_TEXT_CHARS = 1_000_000;
 export const DEFAULT_AI_EXTRACTION_TIMEOUT_MS = 45_000;
 export const MIN_AI_EXTRACTION_TIMEOUT_MS = 5_000;
 export const MAX_AI_EXTRACTION_TIMEOUT_MS = 120_000;
+export const DEFAULT_AI_MAX_OUTPUT_TOKENS = 8_192;
+export const MIN_AI_MAX_OUTPUT_TOKENS = 1_024;
+export const MAX_AI_MAX_OUTPUT_TOKENS = 32_768;
+export const DEFAULT_AI_MAX_PDF_PAGES = 25;
+export const MIN_AI_MAX_PDF_PAGES = 1;
+export const MAX_AI_MAX_PDF_PAGES = 200;
+export const DEFAULT_AI_MAX_RETRIES = 2;
+export const MIN_AI_MAX_RETRIES = 0;
+export const MAX_AI_MAX_RETRIES = 3;
 
 export interface PlanPolicyDefinition {
   tier: OrganizationPlanTier;
@@ -305,6 +314,39 @@ export function resolveAiExtractionTimeoutMs(
     MAX_AI_EXTRACTION_TIMEOUT_MS,
     Math.max(MIN_AI_EXTRACTION_TIMEOUT_MS, Math.floor(parsed))
   );
+}
+
+export function resolveAiMaxOutputTokens(
+  env: Record<string, string | undefined> = process.env
+): number {
+  const normalized = normalizeOptionalEnvValue(env.AI_MAX_OUTPUT_TOKENS);
+  if (!normalized) return DEFAULT_AI_MAX_OUTPUT_TOKENS;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_AI_MAX_OUTPUT_TOKENS;
+  return Math.min(
+    MAX_AI_MAX_OUTPUT_TOKENS,
+    Math.max(MIN_AI_MAX_OUTPUT_TOKENS, Math.floor(parsed))
+  );
+}
+
+export function resolveAiMaxPdfPages(
+  env: Record<string, string | undefined> = process.env
+): number {
+  const normalized = normalizeOptionalEnvValue(env.AI_MAX_PDF_PAGES);
+  if (!normalized) return DEFAULT_AI_MAX_PDF_PAGES;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_AI_MAX_PDF_PAGES;
+  return Math.min(MAX_AI_MAX_PDF_PAGES, Math.max(MIN_AI_MAX_PDF_PAGES, Math.floor(parsed)));
+}
+
+export function resolveAiMaxRetries(
+  env: Record<string, string | undefined> = process.env
+): number {
+  const normalized = normalizeOptionalEnvValue(env.AI_MAX_RETRIES);
+  if (!normalized) return DEFAULT_AI_MAX_RETRIES;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_AI_MAX_RETRIES;
+  return Math.min(MAX_AI_MAX_RETRIES, Math.max(MIN_AI_MAX_RETRIES, Math.floor(parsed)));
 }
 
 export function resolveMonthlyTokenBudget(

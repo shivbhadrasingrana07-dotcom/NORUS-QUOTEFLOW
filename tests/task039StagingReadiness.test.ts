@@ -240,7 +240,11 @@ test('stagingPreflight catches missing secrets, DEMO_MODE=true, staging/prod col
 
   const stagingReport = runStagingPreflight({ env: softWarningEnv, targetEnv: 'staging' });
   assert.equal(stagingReport.summary.failed, 0);
-  assert.equal(stagingReport.summary.warned, 4);
+  assert.equal(stagingReport.summary.warned, 3);
+  assert.equal(
+    stagingReport.checks.find((c) => c.id === 'csp_cookie_samesite')?.status,
+    'PASS'
+  );
   assert.equal(stagingReport.summary.readyForConfigGate, true);
 
   const prodCheckOnStaging = runStagingPreflight({ env: softWarningEnv, targetEnv: 'production' });

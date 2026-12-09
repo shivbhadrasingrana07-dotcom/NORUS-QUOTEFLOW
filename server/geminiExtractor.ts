@@ -12,7 +12,12 @@ import {
 } from '../src/types.ts';
 import { recomputeQuotation } from './normalization.ts';
 import { isPlaceholderSecret, redactSensitiveText, stripSurroundingQuotes } from './security.ts';
-import { resolveAiExtractionTimeoutMs } from './usagePolicy.ts';
+import {
+  resolveAiExtractionTimeoutMs,
+  resolveAiMaxOutputTokens,
+  resolveAiMaxPdfPages,
+  resolveAiMaxRetries,
+} from './usagePolicy.ts';
 import {
   colIndexToLetter,
   MAX_SPREADSHEET_BYTES,
@@ -104,6 +109,37 @@ export function normalizeGeminiUsageMetadata(
 
 export function sanitizeErrorMessage(raw: string): string {
   return redactSensitiveText(raw || 'Quotation extraction failed.');
+}
+
+export function estimatePdfPageCount(buffer: Buffer): number | null {
+  if (!buffer || buffer.length === 0) return null;
+  const ascii = buffer.toString('latin1');
+  const leafMatches = ascii.match(/\/Type\s*\/Page(?![A-Za-z])/g);
+  if (leafMatches && leafMatches.length > 0) {
+    return leafMatches.length;
+  }
+  const pagesTreeMatches = ascii.matchAll(/\/Count\s+(\d+)\b/g);
+  let maxCount = 0;
+  for (const m of pagesTreeMatches) {
+    const n = Number(m[1]);
+    if (Number.isSafeInteger(n) && n > maxCount) {
+      maxCount = n;
+    }
+  }
+  return maxCount > 0 ? maxCount : null;
+}
+
+export function validatePdfPageLimit(
+  buffer: Buffer,
+  maxPages: number = resolveAiMaxPdfPages()
+): void {
+  const estimatedPages = estimatePdfPageCount(buffer);
+  if (estimatedPages !== null && estimatedPages > maxPages) {
+    throw new ExtractionServiceError(
+      `PDF document appears to contain ${estimatedPages} pages, exceeding the ${maxPages}-page AI quotation extraction limit. Upload only the supplier quotation pages.`,
+      422
+    );
+  }
 }
 
 function getGeminiClient(): GoogleGenAI {
@@ -631,7 +667,7 @@ export type GenerateContentFn = (params: {
 async function callWithTimeoutAndRetry(
   fn: () => Promise<GenerateContentResponseLike>,
   timeoutMs: number,
-  maxRetries = 2
+  maxRetries = resolveAiMaxRetries()
 ): Promise<GenerateContentResponseLike> {
   let lastErr: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
@@ -788,6 +824,9 @@ Instructions:
       text: `${promptText}\n\nParsed Spreadsheet Content:\n${spreadsheetText}`,
     });
   } else if ((isPdf || isImage) && fileBuffer) {
+    if (isPdf) {
+      validatePdfPageLimit(fileBuffer);
+    }
     contentsParts.push({
       inlineData: {
         mimeType: isPdf ? 'application/pdf' : mimeType,
@@ -818,6 +857,7 @@ Instructions:
         config: {
           systemInstruction:
             'You are a precision B2B procurement quotation extraction engine. You strictly extract verifiable commercial terms and line items from supplier quotations with zero hallucination. Never compute or correct vendor arithmetic errors; extract the printed numbers verbatim.',
+          maxOutputTokens: resolveAiMaxOutputTokens(),
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,

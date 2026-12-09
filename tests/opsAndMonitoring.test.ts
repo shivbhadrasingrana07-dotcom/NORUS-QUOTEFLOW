@@ -2,6 +2,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -20,8 +21,9 @@ import {
   issueFirstOwnerClaimToken,
 } from '../server/ownerBootstrap.ts';
 import { PgDataStore, StoreError } from '../server/pgStore.ts';
+import { MemoryRateLimitStore } from '../server/rateLimiter.ts';
 import { adminAuth, resolveFirebaseCheckRevoked, verifyFirebaseIdToken } from '../server/firebase-admin.ts';
-import { generateSecureToken, sha256Hex } from '../server/security.ts';
+import { generateSecureToken, setAuthCookies, sha256Hex } from '../server/security.ts';
 import {
   isSqlEnvConfigured,
   resolveSqlPassword,
@@ -1312,6 +1314,225 @@ test('Task 005 / Task 023 regression: verifyFirebaseIdToken defaults checkRevoke
       delete process.env.NODE_ENV;
     } else {
       process.env.NODE_ENV = prevNodeEnv;
+    }
+  }
+});
+
+test('Phase 2 HTTP hardening: production CSP defaults to enforce when CSP_MODE is unset, SameSite defaults to Lax, and /api/ops/maintenance fails closed', async () => {
+  const trackedKeys = [
+    'NODE_ENV',
+    'CSP_MODE',
+    'COOKIE_SAMESITE',
+    'DEMO_MODE',
+    'SESSION_SECRET',
+    'RATE_LIMIT_HMAC_SECRET',
+    'APP_URL',
+    'STORAGE_PROVIDER',
+    'S3_ENDPOINT',
+    'S3_BUCKET',
+    'S3_ACCESS_KEY_ID',
+    'S3_SECRET_ACCESS_KEY',
+    'RESEND_API_KEY',
+    'EMAIL_FROM',
+    'MAINTENANCE_WEBHOOK_TOKEN',
+  ] as const;
+  const saved: Record<string, string | undefined> = {};
+  for (const k of trackedKeys) saved[k] = process.env[k];
+
+  const tempStorageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'norus-phase2-ops-'));
+  tempDirs.push(tempStorageDir);
+
+  async function withListeningApp(
+    appPromise: ReturnType<typeof createApp>,
+    fn: (baseUrl: string) => Promise<void>
+  ) {
+    const app = await appPromise;
+    const srv = http.createServer(app);
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const addr = srv.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind ephemeral port');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    try {
+      await fn(baseUrl);
+    } finally {
+      await new Promise<void>((resolve) => {
+        srv.closeAllConnections?.();
+        srv.close(() => resolve());
+      });
+    }
+  }
+
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.CSP_MODE;
+    delete process.env.COOKIE_SAMESITE;
+    delete process.env.DEMO_MODE;
+    delete process.env.MAINTENANCE_WEBHOOK_TOKEN;
+    process.env.SESSION_SECRET = 'phase2-session-secret-0123456789abcdef0123456789abcdef';
+    process.env.RATE_LIMIT_HMAC_SECRET = 'phase2-hmac-secret-fedcba9876543210fedcba9876543210';
+    process.env.APP_URL = 'https://app.norus.in';
+    process.env.STORAGE_PROVIDER = 's3';
+    process.env.S3_ENDPOINT = 'https://r2.example.com';
+    process.env.S3_BUCKET = 'norus-private';
+    process.env.S3_ACCESS_KEY_ID = 'AKIAVALIDKEY123';
+    process.env.S3_SECRET_ACCESS_KEY = 'valid-secret-key-abc';
+    process.env.RESEND_API_KEY = 're_live_valid_test_key';
+    process.env.EMAIL_FROM = 'NORUS QUOTEFLOW <noreply@norus.in>';
+
+    const storageStub: ObjectStorageProvider = {
+      mode: 's3',
+      async putObject() {},
+      async getObject() {
+        return { buffer: Buffer.alloc(0), contentType: 'text/plain' };
+      },
+      async deleteObject() {},
+      async createSignedDownloadUrl({ storageKey }) {
+        return { url: `https://r2.example.com/${storageKey}`, expiresAt: new Date().toISOString() };
+      },
+      async checkReadiness() {
+        return { ok: true };
+      },
+    };
+
+    const emptySelectChain = {
+      from: () => emptySelectChain,
+      where: () => emptySelectChain,
+      orderBy: () => emptySelectChain,
+      limit: async () => [],
+    };
+    const dbStub = {
+      select: () => emptySelectChain,
+    };
+
+    // 1. Missing CSP_MODE in production MUST enforce Content-Security-Policy (no Report-Only)
+    // and /api/ops/maintenance must fail closed (404) when MAINTENANCE_WEBHOOK_TOKEN is unset.
+    await withListeningApp(
+      createApp({
+        enableVite: false,
+        db: dbStub as never,
+        storageProvider: storageStub,
+        rateLimitStore: new MemoryRateLimitStore(),
+      }),
+      async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/health`);
+        assert.equal(res.status, 200);
+        assert.ok(res.headers.get('content-security-policy'), 'Expected enforcing CSP by default in production');
+        assert.equal(res.headers.get('content-security-policy-report-only'), null);
+
+        const maintRes = await fetch(`${baseUrl}/api/ops/maintenance`, { method: 'POST' });
+        assert.equal(maintRes.status, 404);
+      }
+    );
+
+    // 2. Explicit CSP_MODE=report-only sends Report-Only (never enforcing CSP)
+    process.env.CSP_MODE = 'report-only';
+    await withListeningApp(
+      createApp({
+        enableVite: false,
+        db: dbStub as never,
+        storageProvider: storageStub,
+        rateLimitStore: new MemoryRateLimitStore(),
+      }),
+      async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/health`);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('content-security-policy'), null);
+        assert.ok(res.headers.get('content-security-policy-report-only'));
+      }
+    );
+
+    // 3. Explicit CSP_MODE=enforce + MAINTENANCE_WEBHOOK_TOKEN validates Bearer secret cleanly
+    process.env.CSP_MODE = 'enforce';
+    const maintSecret = 'cloud-scheduler-bearer-secret-0123456789abcdef';
+    process.env.MAINTENANCE_WEBHOOK_TOKEN = maintSecret;
+    await withListeningApp(
+      createApp({
+        enableVite: false,
+        db: dbStub as never,
+        storageProvider: storageStub,
+        rateLimitStore: new MemoryRateLimitStore(),
+      }),
+      async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/health`);
+        assert.ok(res.headers.get('content-security-policy'));
+        assert.equal(res.headers.get('content-security-policy-report-only'), null);
+
+        const missingAuth = await fetch(`${baseUrl}/api/ops/maintenance`, { method: 'POST' });
+        assert.equal(missingAuth.status, 401);
+
+        const badAuth = await fetch(`${baseUrl}/api/ops/maintenance`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer wrong-token' },
+        });
+        assert.equal(badAuth.status, 403);
+
+        const okMaint = await fetch(`${baseUrl}/api/ops/maintenance`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${maintSecret}` },
+        });
+        assert.equal(okMaint.status, 200);
+        const body = (await okMaint.json()) as { ok: boolean; summary: { errors: string[] } };
+        assert.equal(body.ok, true);
+        assert.deepEqual(body.summary.errors, []);
+      }
+    );
+
+    // 4. Production cookies emit SameSite=Lax; Secure; HttpOnly when COOKIE_SAMESITE is unset,
+    // while explicit COOKIE_SAMESITE=none emits SameSite=None; Secure over HTTPS
+    const recordedHeaders: Array<{ name: string; val: unknown }> = [];
+    const mockRes = {
+      setHeader(name: string, val: unknown) {
+        recordedHeaders.push({ name, val });
+      },
+    };
+    const mockHttpsReq = { secure: true, headers: {} };
+
+    delete process.env.COOKIE_SAMESITE;
+    setAuthCookies(mockHttpsReq as never, mockRes as never, 'raw-tok', 'csrf-tok');
+    const defaultCookies = recordedHeaders[0].val as string[];
+    assert.ok(defaultCookies[0].includes('HttpOnly'));
+    assert.ok(defaultCookies[0].includes('SameSite=Lax'));
+    assert.ok(defaultCookies[0].includes('Secure'));
+    assert.ok(defaultCookies[1].includes('SameSite=Lax'));
+    assert.ok(defaultCookies[1].includes('Secure'));
+
+    recordedHeaders.length = 0;
+    process.env.COOKIE_SAMESITE = 'none';
+    setAuthCookies(mockHttpsReq as never, mockRes as never, 'raw-tok', 'csrf-tok');
+    const iframeCookies = recordedHeaders[0].val as string[];
+    assert.ok(iframeCookies[0].includes('SameSite=None'));
+    assert.ok(iframeCookies[0].includes('Secure'));
+
+    // 5. Invalid/short MAINTENANCE_WEBHOOK_TOKEN fails closed in production, but disables safely in dev
+    process.env.MAINTENANCE_WEBHOOK_TOKEN = 'short-dev-token';
+    await assert.rejects(
+      () =>
+        createApp({
+          enableVite: false,
+          db: dbStub as never,
+          storageProvider: storageStub,
+          rateLimitStore: new MemoryRateLimitStore(),
+        }),
+      /MAINTENANCE_WEBHOOK_TOKEN/
+    );
+
+    process.env.NODE_ENV = 'development';
+    await withListeningApp(
+      createApp({
+        enableVite: false,
+        db: dbStub as never,
+        storageProvider: storageStub,
+        rateLimitStore: new MemoryRateLimitStore(),
+      }),
+      async (baseUrl) => {
+        const maintRes = await fetch(`${baseUrl}/api/ops/maintenance`, { method: 'POST' });
+        assert.equal(maintRes.status, 404);
+      }
+    );
+  } finally {
+    for (const k of trackedKeys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
     }
   }
 });

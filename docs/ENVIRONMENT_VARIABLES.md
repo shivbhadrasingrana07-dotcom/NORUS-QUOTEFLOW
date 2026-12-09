@@ -29,8 +29,8 @@
 | :--- | :---: | :--- | :--- | :--- |
 | `SESSION_SECRET` | **Yes** | Ephemeral random in dev | `>= 32` random non-placeholder chars | HMAC-signing secret; startup fails closed in prod if unset, placeholder, or `< 32` chars. |
 | `RATE_LIMIT_HMAC_SECRET` | **Yes** | Ephemeral random in dev | `>= 32` random chars, **distinct** from `SESSION_SECRET` | Keys PostgreSQL IP-prefix & email rate-limit buckets; fails closed in prod if shared or weak. |
-| `CSP_MODE` | Recommended `enforce` | `report-only` (in prod) | `report-only` \| `enforce` | Sets `Content-Security-Policy-Report-Only` or enforcing `Content-Security-Policy`. |
-| `COOKIE_SAMESITE` | Recommended `lax` | `None` (HTTPS) / `Lax` (HTTP) | `lax` \| `strict` \| `none` | Use `lax` on dedicated custom domain; `none` only for authorized HTTPS iframe embedding. |
+| `CSP_MODE` | Default `enforce` in prod | `enforce` (in prod); `off` (dev/test) | `enforce` \| `report-only` | Production enforces strict `Content-Security-Policy` by default even if unset; use `report-only` only when explicitly staged. |
+| `COOKIE_SAMESITE` | Default `lax` | `Lax` (even over HTTPS) | `lax` \| `strict` \| `none` | Defaults to `SameSite=Lax` (`+ Secure` in prod/HTTPS); set `none` only when intentionally embedded inside an HTTPS iframe. |
 | `FIREBASE_CHECK_REVOKED` | Recommended default (`true`) | `true` (prod); `false` (dev/test) | `true` (prod) \| `false` (dev/test only) | Enforces `verifyIdToken(idToken, true)` in prod (fails closed if set `'false'` in prod). Requires Identity Toolkit permission on runtime service account. |
 
 ---
@@ -50,6 +50,8 @@
 | `SQL_SSL` | Required on remote TCP | `false` | `true` \| `false` | Enforces TLS with `rejectUnauthorized: true` by default. |
 | `SQL_SSL_CA` | Recommended on remote TCP | *(unset)* | Inline PEM or file path | Custom CA bundle passed to `pg.Pool` SSL config. |
 | `SQL_SSL_ALLOW_SELF_SIGNED` | No (avoid in prod) | `false` | `false` \| `true` | Only for non-CA private dev/test TCP endpoints. |
+| `SQL_POOL_MAX` / `SQL_POOL_IDLE_TIMEOUT_MS` / `SQL_POOL_CONNECTION_TIMEOUT_MS` | No | `10` / `30000` / `15000` | `1..50` (values `> 50` clamp to `50`) / `1000..300000` / `1000..60000` | Bounds `pg.Pool` size and idle connection eviction for Cloud Run & serverless Postgres. |
+| `SQL_QUERY_TIMEOUT_MS` / `SQL_STATEMENT_TIMEOUT_MS` / `SQL_PG_BOUNCER` | No | `30000` / `30000` / auto | `1000..120000` (`0` disables startup `statement_timeout`) | Bounds hung SQL queries client- and server-side; auto-omits startup `statement_timeout` on `-pooler` PgBouncer hosts. |
 
 ---
 
@@ -85,6 +87,9 @@
 | `AI_EXTRACTION_ENABLED` | No | `"true"` | `"true"` \| `"false"` \| `"0"` \| `"off"` | **Kill-switch:** Setting `"false"` halts live `/api/rfqs/:rfqId/quotes/extract` with HTTP `503` before quota reservation or Gemini calls while leaving `/api/health/ready` and offline demo active. |
 | `AI_MAX_TEXT_CHARS` | No | `"120000"` | `1000`–`1000000` | Caps pasted `rawEmailText` character length before quota reservation (`413`). |
 | `AI_EXTRACTION_TIMEOUT_MS` | No | `"45000"` | `5000`–`120000` ms | Bounds default Gemini request timeout in `extractQuotationWithTelemetry()`. |
+| `AI_MAX_OUTPUT_TOKENS` | No | `"8192"` | `1024`–`32768` | Caps worst-case Gemini completion output tokens per extraction call. |
+| `AI_MAX_PDF_PAGES` | No | `"25"` | `1`–`200` | Rejects oversized multi-page PDF catalogs before quota reservation (`HTTP 422`). |
+| `AI_MAX_RETRIES` | No | `"2"` | `0`–`3` | Bounds transient `429`/`503`/`ECONNRESET` retry multiplier per extraction call. |
 | `AI_MONTHLY_TOKEN_BUDGET` | No | *(unset / unlimited)* | Positive integer (`> 0`) | Enforces hard per-org UTC-month total token limit (`MONTHLY_TOKEN_BUDGET_EXCEEDED`, HTTP `429`) inside quota reservation. |
 
 ---
@@ -94,7 +99,8 @@
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `DEFAULT_NEW_ORG_PLAN` | `"starter"` | Default tier for newly created orgs (`starter` \| `professional` \| `business` \| `legacy`). |
-| `MAINTENANCE_INTERVAL_MINUTES` | `"360"` | In-process advisory-locked cleanup cadence (`0` disables timer for Cloud Scheduler). |
+| `MAINTENANCE_INTERVAL_MINUTES` | `"360"` | In-process advisory-locked cleanup cadence (`0` disables timer for Cloud Scheduler / Cloud Run Job). |
+| `MAINTENANCE_WEBHOOK_TOKEN` | *(unset / disabled)* | Optional `>= 32`-char Bearer secret enabling `POST /api/ops/maintenance` for Cloud Scheduler HTTP invocation (returns `404` when unset). |
 | `ERROR_WEBHOOK_URL` | *(unset)* | HTTPS webhook notified asynchronously on unhandled `500` errors (payloads redacted). |
 | `QUOTEFLOW_DB_PATH` | `data/quoteflow-db.json` | Optional legacy JSON source path for `npm run db:migrate`. |
 | `PROD_APP_URL`, `PROD_SQL_HOST`, `PROD_SQL_DB_NAME`, `PROD_S3_BUCKET` | *(unset)* | Non-secret production identifiers checked by `staging:preflight -- --env=staging` to prove zero resource overlap. |

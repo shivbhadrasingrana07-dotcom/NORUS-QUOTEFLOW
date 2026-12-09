@@ -5,7 +5,6 @@ import express, { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
 import path from 'path';
 import { pathToFileURL } from 'url';
-import { createServer as createViteServer } from 'vite';
 import type { AiTokenUsageTelemetry, AuditLogEntry } from './src/types.ts';
 import {
   db as defaultDb,
@@ -28,6 +27,7 @@ import {
   extractQuotationWithTelemetry,
   GEMINI_EXTRACTION_MODEL,
   parseSpreadsheetBufferIsolated,
+  validatePdfPageLimit,
   type GenerateContentFn,
   type ParsedSpreadsheetResult,
 } from './server/geminiExtractor.ts';
@@ -76,10 +76,13 @@ import {
   parseCookies,
   redactSensitiveText,
   resolveCookieSameSite,
+  resolveCspMode,
+  resolveMaintenanceWebhookToken,
   SESSION_COOKIE_NAME,
   setAuthCookies,
   signHmac,
   stripSurroundingQuotes,
+  verifyBearerSecret,
   verifyHmac,
 } from './server/security.ts';
 import {
@@ -608,6 +611,19 @@ export async function createApp(options: AppOptions = {}) {
     demoMode,
   } = options;
   const demoModeEnabled = resolveDemoMode({ demoModeOverride: demoMode });
+  const cspMode = resolveCspMode();
+  resolveCookieSameSite(true);
+  let maintenanceWebhookToken: string | null = null;
+  try {
+    maintenanceWebhookToken = resolveMaintenanceWebhookToken();
+  } catch (err) {
+    if (process.env.NODE_ENV === 'production') {
+      throw err;
+    }
+    logEvent('warn', 'maintenance_webhook_disabled_invalid_dev_token', {
+      error: redactSensitiveText(err instanceof Error ? err.message : String(err)),
+    });
+  }
 
   let validatedProdAppUrl: string | null = null;
   if (process.env.NODE_ENV === 'production') {
@@ -651,10 +667,9 @@ export async function createApp(options: AppOptions = {}) {
       'Permissions-Policy',
       'camera=(), microphone=(), geolocation=(), payment=()'
     );
-    const cspMode = normalizeOptionalEnvValue(process.env.CSP_MODE).toLowerCase();
     if (cspMode === 'enforce') {
       res.setHeader('Content-Security-Policy', buildProductionCspPolicy());
-    } else if (process.env.NODE_ENV === 'production' || cspMode === 'report-only') {
+    } else if (cspMode === 'report-only') {
       res.setHeader('Content-Security-Policy-Report-Only', buildProductionCspPolicy());
     }
     if (process.env.NODE_ENV === 'production') {
@@ -2798,6 +2813,9 @@ export async function createApp(options: AppOptions = {}) {
             );
           }
         }
+        if (safeMime === 'application/pdf' && file) {
+          validatePdfPageLimit(file.buffer);
+        }
 
         const actualBytes = file ? file.buffer.byteLength : 0;
         const reservation = await store.reserveExtractionAndStorageQuota({
@@ -3223,12 +3241,55 @@ export async function createApp(options: AppOptions = {}) {
     }
   });
 
+  // Optional fail-closed scheduled maintenance endpoint for Cloud Scheduler HTTP invocation
+  app.post(
+    '/api/ops/maintenance',
+    (req, res, next) => {
+      if (!maintenanceWebhookToken) {
+        return res.status(404).json({ error: 'API endpoint not found.' });
+      }
+      next();
+    },
+    mutationRateLimiter,
+    async (req, res, next) => {
+      try {
+        const authHeader = req.headers.authorization;
+        if (!authHeader) {
+          return res.status(401).json({ error: 'Bearer maintenance authorization required.' });
+        }
+        if (!verifyBearerSecret(authHeader, maintenanceWebhookToken!)) {
+          return res.status(403).json({ error: 'Invalid maintenance authorization token.' });
+        }
+        if (!options.db && !isSqlEnvConfigured()) {
+          return res.status(503).json({ error: 'PostgreSQL is not configured.' });
+        }
+        const summary = await runScheduledMaintenance({
+          db,
+          storageProvider,
+          lockPool: options.db ? null : defaultPool,
+        });
+        if (summary.errors.length > 0) {
+          logEvent('error', 'ops_maintenance_http_partial_failure', {
+            requestId: req.requestId,
+            durationMs: summary.durationMs,
+            errorCount: summary.errors.length,
+          });
+          return res.status(500).json({ ok: false, summary });
+        }
+        return res.status(200).json({ ok: true, summary });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   app.all('/api/*', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   if (enableVite) {
     if (process.env.NODE_ENV !== 'production') {
+      const { createServer: createViteServer } = await import('vite');
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: 'spa',

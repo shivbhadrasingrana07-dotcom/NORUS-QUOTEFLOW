@@ -601,7 +601,7 @@ export function runStagingPreflight(options: StagingPreflightOptions = {}): Stag
 
   // ==================== 8. CSP, COOKIES & PROXY ====================
   const cspMode = normalizeOptionalEnvValue(env.CSP_MODE).toLowerCase();
-  if (cspMode === 'enforce') {
+  if (cspMode === 'enforce' || cspMode === '') {
     const policy = buildProductionCspPolicy(env);
     const hasWildcardOrEval = policy.includes("'unsafe-eval'") || /\s\*(?:\s|;|$)/.test(policy);
     if (hasWildcardOrEval) {
@@ -618,17 +618,20 @@ export function runStagingPreflight(options: StagingPreflightOptions = {}): Stag
         domain: 'csp_security',
         label: 'Content Security Policy (CSP_MODE)',
         status: 'PASS',
-        summary: 'CSP_MODE="enforce" is active with strict production CSP policy (zero * wildcards or unsafe-eval).',
+        summary:
+          cspMode === 'enforce'
+            ? 'CSP_MODE="enforce" is active with strict production CSP policy (zero * wildcards or unsafe-eval).'
+            : 'CSP_MODE is unset (production defaults safely to enforced Content-Security-Policy with zero * wildcards or unsafe-eval).',
       });
     }
-  } else if (cspMode === '' || cspMode === 'report-only') {
+  } else if (cspMode === 'report-only') {
     pushCheck({
       id: 'csp_policy_mode',
       domain: 'csp_security',
       label: 'Content Security Policy (CSP_MODE)',
       status: targetEnv === 'production' ? 'FAIL' : 'WARNING',
-      summary: `CSP_MODE=${cspMode || '(unset -> report-only)'}. Acceptable for initial staging telemetry check; switch to CSP_MODE="enforce" before staging sign-off / production launch.`,
-      remediation: 'Set CSP_MODE="enforce" after verifying zero browser CSP violations.',
+      summary: 'CSP_MODE="report-only" explicitly enabled. Switch to CSP_MODE="enforce" (or unset) before staging sign-off / production launch.',
+      remediation: 'Set CSP_MODE="enforce" (or remove report-only override) after verifying zero browser CSP violations.',
     });
   } else {
     pushCheck({
@@ -674,13 +677,13 @@ export function runStagingPreflight(options: StagingPreflightOptions = {}): Stag
 
   const rawSameSite = normalizeOptionalEnvValue(env.COOKIE_SAMESITE).toLowerCase();
   if (!rawSameSite) {
+    const resolved = resolveCookieSameSite(true, env);
     pushCheck({
       id: 'csp_cookie_samesite',
       domain: 'csp_security',
       label: 'COOKIE_SAMESITE Policy',
-      status: 'WARNING',
-      summary: 'COOKIE_SAMESITE is unset (HTTPS defaults to SameSite=None; Secure for iframe compatibility). Set COOKIE_SAMESITE="lax" on standalone domains.',
-      remediation: 'Set COOKIE_SAMESITE="lax" unless intentionally embedded in an HTTPS iframe.',
+      status: 'PASS',
+      summary: `COOKIE_SAMESITE is unset (defaults safely to SameSite=${resolved} with Secure flag enforced over HTTPS).`,
     });
   } else if (rawSameSite === 'lax' || rawSameSite === 'strict' || rawSameSite === 'none') {
     const resolved = resolveCookieSameSite(true, env);

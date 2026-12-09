@@ -22,7 +22,12 @@ import {
   S3CompatibleStorageProvider,
 } from '../server/objectStorage.ts';
 import { getClientIp } from '../server/rateLimiter.ts';
-import { resolveCookieSameSite } from '../server/security.ts';
+import {
+  resolveCookieSameSite,
+  resolveCspMode,
+  resolveMaintenanceWebhookToken,
+  verifyBearerSecret,
+} from '../server/security.ts';
 import {
   ALLOCATION_QTY_EPSILON,
   AwardValidationError,
@@ -34,7 +39,12 @@ import {
   validateAwardSubmission,
 } from '../src/lib/awardValidation.ts';
 import { computeEvaluatedSavings, rankQuotations } from '../src/lib/ranking.ts';
-import { buildPgSslConfig, type DrizzleDb } from '../src/db/index.ts';
+import {
+  buildPgSslConfig,
+  isPgBouncerPoolerHost,
+  resolvePgPoolConfig,
+  type DrizzleDb,
+} from '../src/db/index.ts';
 import type { Quotation, QuotationLine, Rfq, WorkspaceState } from '../src/types.ts';
 import { createMinimalValidPng, getSafeTestDbConfig } from './_helpers.ts';
 
@@ -855,11 +865,66 @@ describe('Task 007 Stabilization Unit Suite', () => {
     assert.ok(csp.includes("object-src 'none'"));
     assert.ok(csp.includes('https://r2.example.com'));
 
-    // 3. Cookie SameSite policy & trust proxy parsing
-    assert.equal(resolveCookieSameSite(true, {}), 'None');
+    // 3. CSP mode & Cookie SameSite policy & trust proxy parsing
+    assert.equal(resolveCspMode({ NODE_ENV: 'production' }), 'enforce');
+    assert.equal(resolveCspMode({ NODE_ENV: 'production', CSP_MODE: 'enforce' }), 'enforce');
+    assert.equal(resolveCspMode({ NODE_ENV: 'production', CSP_MODE: 'report-only' }), 'report-only');
+    assert.equal(resolveCspMode({ NODE_ENV: 'development' }), 'off');
+    assert.equal(resolveCspMode({ NODE_ENV: 'development', CSP_MODE: 'report-only' }), 'report-only');
+    assert.equal(resolveCspMode({ NODE_ENV: 'test', CSP_MODE: 'enforce' }), 'enforce');
+    assert.throws(() => resolveCspMode({ NODE_ENV: 'production', CSP_MODE: 'disabled' }), /CSP_MODE/);
+
+    assert.equal(resolveCookieSameSite(true, {}), 'Lax');
     assert.equal(resolveCookieSameSite(false, {}), 'Lax');
+    assert.equal(resolveCookieSameSite(true, { COOKIE_SAMESITE: 'lax' }), 'Lax');
+    assert.equal(resolveCookieSameSite(true, { COOKIE_SAMESITE: 'none' }), 'None');
     assert.equal(resolveCookieSameSite(true, { COOKIE_SAMESITE: 'strict' }), 'Strict');
     assert.equal(resolveCookieSameSite(false, { COOKIE_SAMESITE: 'none' }), 'Lax');
+    assert.throws(() => resolveCookieSameSite(true, { COOKIE_SAMESITE: 'invalid' }), /COOKIE_SAMESITE/);
+
+    // 3b. Optional maintenance webhook Bearer token validation
+    assert.equal(resolveMaintenanceWebhookToken({}), null);
+    assert.equal(resolveMaintenanceWebhookToken({ MAINTENANCE_WEBHOOK_TOKEN: '••••' }), null);
+    assert.throws(
+      () => resolveMaintenanceWebhookToken({ MAINTENANCE_WEBHOOK_TOKEN: 'short-token' }),
+      /MAINTENANCE_WEBHOOK_TOKEN/
+    );
+    assert.throws(
+      () => resolveMaintenanceWebhookToken({ MAINTENANCE_WEBHOOK_TOKEN: 'MY_MAINTENANCE_SECRET_12345678901234567890' }),
+      /MAINTENANCE_WEBHOOK_TOKEN/
+    );
+    const validMaintSecret = 'maint-token-0123456789abcdef0123456789abcdef';
+    assert.equal(
+      resolveMaintenanceWebhookToken({ MAINTENANCE_WEBHOOK_TOKEN: validMaintSecret }),
+      validMaintSecret
+    );
+    assert.equal(verifyBearerSecret(`Bearer ${validMaintSecret}`, validMaintSecret), true);
+    assert.equal(verifyBearerSecret(`Bearer ${validMaintSecret}x`, validMaintSecret), false);
+    assert.equal(verifyBearerSecret(undefined, validMaintSecret), false);
+
+    // 3c. PostgreSQL pool hardening defaults & Neon PgBouncer (-pooler) compatibility
+    const defaultPoolCfg = resolvePgPoolConfig({ SQL_HOST: '/cloudsql/proj:asia-south1:db' });
+    assert.equal(defaultPoolCfg.max, 10);
+    assert.equal(defaultPoolCfg.idleTimeoutMillis, 30_000);
+    assert.equal(defaultPoolCfg.connectionTimeoutMillis, 15_000);
+    assert.equal(defaultPoolCfg.query_timeout, 30_000);
+    assert.equal(defaultPoolCfg.statement_timeout, 30_000);
+    assert.equal(defaultPoolCfg.usesPgBouncerPooler, false);
+
+    const neonPoolerCfg = resolvePgPoolConfig({
+      SQL_HOST: 'ep-bold-wave-12345-pooler.ap-southeast-1.aws.neon.tech',
+      SQL_POOL_MAX: '5',
+      SQL_POOL_IDLE_TIMEOUT_MS: '15000',
+    });
+    assert.equal(isPgBouncerPoolerHost({ SQL_HOST: 'ep-bold-wave-12345-pooler.ap-southeast-1.aws.neon.tech' }), true);
+    assert.equal(neonPoolerCfg.usesPgBouncerPooler, true);
+    assert.equal(neonPoolerCfg.statement_timeout, undefined);
+    assert.equal(neonPoolerCfg.query_timeout, 30_000);
+    assert.equal(neonPoolerCfg.max, 5);
+    assert.equal(neonPoolerCfg.idleTimeoutMillis, 15_000);
+    assert.equal(resolvePgPoolConfig({ SQL_POOL_MAX: '2408' }).max, 50);
+    assert.throws(() => resolvePgPoolConfig({ SQL_POOL_MAX: '0' }), /SQL_POOL_MAX/);
+    assert.throws(() => resolvePgPoolConfig({ SQL_QUERY_TIMEOUT_MS: 'abc' }), /SQL_QUERY_TIMEOUT_MS/);
 
     assert.equal(resolveTrustProxySetting({}), 1);
     assert.equal(resolveTrustProxySetting({ TRUST_PROXY_HOPS: '••••' }), 1);

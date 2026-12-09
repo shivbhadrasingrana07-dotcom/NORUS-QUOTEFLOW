@@ -161,16 +161,59 @@ function shouldUseSecureCookie(req: Request): boolean {
   return false;
 }
 
+export function resolveCspMode(
+  env: Record<string, string | undefined> = process.env
+): 'enforce' | 'report-only' | 'off' {
+  const configured = normalizeOptionalEnvValue(env.CSP_MODE).toLowerCase();
+  const isProd = normalizeOptionalEnvValue(env.NODE_ENV).toLowerCase() === 'production';
+  if (configured === 'enforce') return 'enforce';
+  if (configured === 'report-only') return 'report-only';
+  if (!configured) {
+    return isProd ? 'enforce' : 'off';
+  }
+  throw new Error(
+    `Configuration error: Invalid CSP_MODE="${configured}". Expected "enforce" or "report-only".`
+  );
+}
+
 export function resolveCookieSameSite(
   secure: boolean,
   env: Record<string, string | undefined> = process.env
 ): 'None' | 'Lax' | 'Strict' {
   const configured = normalizeOptionalEnvValue(env.COOKIE_SAMESITE).toLowerCase();
   if (configured === 'strict') return 'Strict';
-  if (configured === 'lax') return 'Lax';
+  if (configured === 'lax' || !configured) return 'Lax';
   if (configured === 'none') return secure ? 'None' : 'Lax';
-  // HTTPS preview iframes require SameSite=None; Secure; plain HTTP localhost uses Lax
-  return secure ? 'None' : 'Lax';
+  throw new Error(
+    `Configuration error: Invalid COOKIE_SAMESITE="${configured}". Expected "lax", "strict", or "none".`
+  );
+}
+
+export function resolveMaintenanceWebhookToken(
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const token = normalizeOptionalEnvValue(env.MAINTENANCE_WEBHOOK_TOKEN);
+  if (!token) return null;
+  if (isPlaceholderSecret(token) || token.length < 32) {
+    throw new Error(
+      'Configuration error: MAINTENANCE_WEBHOOK_TOKEN must be a non-placeholder secret of at least 32 characters.'
+    );
+  }
+  return token;
+}
+
+export function verifyBearerSecret(
+  authorizationHeader: string | undefined,
+  expectedSecret: string
+): boolean {
+  if (typeof authorizationHeader !== 'string') return false;
+  const match = authorizationHeader.trim().match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const presented = match[1].trim();
+  if (!presented || !expectedSecret) return false;
+  const presentedDigest = crypto.createHash('sha256').update(presented, 'utf8').digest();
+  const expectedDigest = crypto.createHash('sha256').update(expectedSecret, 'utf8').digest();
+  return crypto.timingSafeEqual(presentedDigest, expectedDigest);
 }
 
 export function setAuthCookies(
