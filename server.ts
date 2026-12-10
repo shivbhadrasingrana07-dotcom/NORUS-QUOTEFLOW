@@ -3284,7 +3284,7 @@ export async function createApp(options: AppOptions = {}) {
   // Optional fail-closed scheduled maintenance endpoint for Cloud Scheduler HTTP invocation
   app.post(
     '/api/ops/maintenance',
-    (req, res, next) => {
+    (_req, res, next) => {
       if (!maintenanceWebhookToken) {
         return res.status(404).json({ error: 'API endpoint not found.' });
       }

@@ -1,24 +1,54 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
-import { AuthView } from './components/AuthView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { OrganizationView } from './components/OrganizationView.tsx';
 import { RfqCreateModal } from './components/RfqCreateModal.tsx';
-import { RfqEditPayload } from './components/RfqEditModal.tsx';
-import { RfqTab, RfqWorkspace } from './components/RfqWorkspace.tsx';
-import {
-  CatalogItemPayload,
-  ItemsView,
-  ReportsView,
-  RfqsListView,
-  SettingsView,
-  SupplierPayload,
-  SuppliersView,
-} from './components/SecondaryViews.tsx';
+import type { RfqEditPayload } from './components/RfqEditModal.tsx';
+import type { RfqTab } from './components/RfqWorkspace.tsx';
+import type { CatalogItemPayload, SupplierPayload } from './components/SecondaryViews.tsx';
 import { NavSection, Sidebar } from './components/Sidebar.tsx';
-import { PublicSiteRouter } from './components/public/PublicSiteRouter.tsx';
 import { ApiRequestError } from './lib/apiError.ts';
+
+const AuthView = lazy(() =>
+  import('./components/AuthView.tsx').then((m) => ({ default: m.AuthView }))
+);
+const OrganizationView = lazy(() =>
+  import('./components/OrganizationView.tsx').then((m) => ({ default: m.OrganizationView }))
+);
+const RfqWorkspace = lazy(() =>
+  import('./components/RfqWorkspace.tsx').then((m) => ({ default: m.RfqWorkspace }))
+);
+const PublicSiteRouter = lazy(() =>
+  import('./components/public/PublicSiteRouter.tsx').then((m) => ({
+    default: m.PublicSiteRouter,
+  }))
+);
+const ItemsView = lazy(() =>
+  import('./components/SecondaryViews.tsx').then((m) => ({ default: m.ItemsView }))
+);
+const ReportsView = lazy(() =>
+  import('./components/SecondaryViews.tsx').then((m) => ({ default: m.ReportsView }))
+);
+const RfqsListView = lazy(() =>
+  import('./components/SecondaryViews.tsx').then((m) => ({ default: m.RfqsListView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SecondaryViews.tsx').then((m) => ({ default: m.SettingsView }))
+);
+const SuppliersView = lazy(() =>
+  import('./components/SecondaryViews.tsx').then((m) => ({ default: m.SuppliersView }))
+);
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center p-6">
+      <div className="w-full max-w-md space-y-3">
+        <div className="h-5 w-48 bg-slate-200 rounded animate-pulse" />
+        <div className="h-24 w-full bg-slate-200 rounded animate-pulse" />
+      </div>
+    </div>
+  );
+}
 import { evaluateInvitationAcceptResponse } from './lib/authInvitationUi.ts';
 import { evaluateVerificationResponse } from './lib/authVerificationUi.ts';
 import {
@@ -761,28 +791,32 @@ export default function App() {
   if (shouldShowPublicWebsite && resolvedPublicPage) {
     const queryTopic = new URLSearchParams(locationState.search).get('topic');
     return (
-      <PublicSiteRouter
-        pagePath={resolvedPublicPage}
-        queryTopic={queryTopic}
-        demoModeEnabled={demoMode || publicConfig.demoModeEnabled}
-        contactEmailConfigured={publicConfig.contactEmailConfigured}
-        authenticated={isAuthenticatedUser}
-        onNavigate={navigateTo}
-        onOpenWorkspace={() => navigateTo(demoMode ? '/' : '/app')}
-      />
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <PublicSiteRouter
+          pagePath={resolvedPublicPage}
+          queryTopic={queryTopic}
+          demoModeEnabled={demoMode || publicConfig.demoModeEnabled}
+          contactEmailConfigured={publicConfig.contactEmailConfigured}
+          authenticated={isAuthenticatedUser}
+          onNavigate={navigateTo}
+          onOpenWorkspace={() => navigateTo(demoMode ? '/' : '/app')}
+        />
+      </Suspense>
     );
   }
 
   if (!demoMode && (!authState?.authenticated || !authState.user)) {
     return (
-      <AuthView
-        initialInviteToken={urlTokens.invite}
-        initialVerifyToken={urlTokens.verify}
-        initialResetToken={urlTokens.reset}
-        onAuthenticated={handleAuthenticated}
-        onClearUrlParams={clearUrlParams}
-        onBackToWebsite={() => navigateTo('/')}
-      />
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <AuthView
+          initialInviteToken={urlTokens.invite}
+          initialVerifyToken={urlTokens.verify}
+          initialResetToken={urlTokens.reset}
+          onAuthenticated={handleAuthenticated}
+          onClearUrlParams={clearUrlParams}
+          onBackToWebsite={() => navigateTo('/')}
+        />
+      </Suspense>
     );
   }
 
@@ -799,13 +833,15 @@ export default function App() {
               Sign Out
             </button>
           </div>
-          <OrganizationView
-            user={authState.user}
-            activeOrganization={null}
-            organizations={authState.organizations}
-            onApiJson={apiJson}
-            onRefreshAuthAndWorkspace={refreshAll}
-          />
+          <Suspense fallback={<RouteLoadingFallback />}>
+            <OrganizationView
+              user={authState.user}
+              activeOrganization={null}
+              organizations={authState.organizations}
+              onApiJson={apiJson}
+              onRefreshAuthAndWorkspace={refreshAll}
+            />
+          </Suspense>
         </div>
       </div>
     );
@@ -970,114 +1006,116 @@ export default function App() {
             />
           )}
 
-          {activeSection === 'rfqs' && activeRfq && (
-            <RfqWorkspace
-              rfq={activeRfq}
-              quotes={workspace.quotations.filter((q) => q.rfqId === activeRfq.id)}
-              suppliers={workspace.suppliers}
-              catalogItems={workspace.items}
-              awards={workspace.awards}
-              auditLogs={workspace.auditLogs}
-              settings={workspace.settings}
-              activeTab={activeRfqTab}
-              selectedQuoteId={selectedQuoteId}
-              onChangeTab={setActiveRfqTab}
-              onSelectQuote={setSelectedQuoteId}
-              onBack={() => setActiveRfqId(null)}
-              onExtractQuote={handleExtractQuote}
-              onUpdateHeader={handleUpdateHeader}
-              onUpdateLine={handleUpdateLine}
-              onVerifyQuote={handleVerifyQuote}
-              onDeleteQuote={handleDeleteQuote}
-              onSubmitAward={handleSubmitAward}
-              onDecideAward={handleDecideAward}
-              onWithdrawAward={handleWithdrawAward}
-              demoMode={demoMode}
-              demoSessionId={demoSessionId}
-              emailVerified={demoMode ? true : authState.user.emailVerified}
-              onResendVerification={
-                !demoMode && !authState.user.emailVerified
-                  ? handleResendVerificationBanner
-                  : undefined
-              }
-              resendingVerification={resendingVerification}
-              usageSummary={usageSummary}
-              onUpdateRfq={handleUpdateRfq}
-              onDeleteRfq={handleDeleteRfq}
-            />
-          )}
+          <Suspense fallback={<RouteLoadingFallback />}>
+            {activeSection === 'rfqs' && activeRfq && (
+              <RfqWorkspace
+                rfq={activeRfq}
+                quotes={workspace.quotations.filter((q) => q.rfqId === activeRfq.id)}
+                suppliers={workspace.suppliers}
+                catalogItems={workspace.items}
+                awards={workspace.awards}
+                auditLogs={workspace.auditLogs}
+                settings={workspace.settings}
+                activeTab={activeRfqTab}
+                selectedQuoteId={selectedQuoteId}
+                onChangeTab={setActiveRfqTab}
+                onSelectQuote={setSelectedQuoteId}
+                onBack={() => setActiveRfqId(null)}
+                onExtractQuote={handleExtractQuote}
+                onUpdateHeader={handleUpdateHeader}
+                onUpdateLine={handleUpdateLine}
+                onVerifyQuote={handleVerifyQuote}
+                onDeleteQuote={handleDeleteQuote}
+                onSubmitAward={handleSubmitAward}
+                onDecideAward={handleDecideAward}
+                onWithdrawAward={handleWithdrawAward}
+                demoMode={demoMode}
+                demoSessionId={demoSessionId}
+                emailVerified={demoMode ? true : authState.user.emailVerified}
+                onResendVerification={
+                  !demoMode && !authState.user.emailVerified
+                    ? handleResendVerificationBanner
+                    : undefined
+                }
+                resendingVerification={resendingVerification}
+                usageSummary={usageSummary}
+                onUpdateRfq={handleUpdateRfq}
+                onDeleteRfq={handleDeleteRfq}
+              />
+            )}
 
-          {activeSection === 'rfqs' && !activeRfq && (
-            <RfqsListView
-              rfqs={workspace.rfqs}
-              quotations={workspace.quotations}
-              onOpenRfq={(id) => {
-                const hasQuotes = workspace.quotations.some((q) => q.rfqId === id);
-                handleOpenRfq(id, hasQuotes ? 'compare' : 'upload');
-              }}
-              onNewRfq={() => setCreateModalOpen(true)}
-            />
-          )}
+            {activeSection === 'rfqs' && !activeRfq && (
+              <RfqsListView
+                rfqs={workspace.rfqs}
+                quotations={workspace.quotations}
+                onOpenRfq={(id) => {
+                  const hasQuotes = workspace.quotations.some((q) => q.rfqId === id);
+                  handleOpenRfq(id, hasQuotes ? 'compare' : 'upload');
+                }}
+                onNewRfq={() => setCreateModalOpen(true)}
+              />
+            )}
 
-          {activeSection === 'suppliers' && (
-            <SuppliersView
-              suppliers={workspace.suppliers}
-              quotations={workspace.quotations}
-              awards={workspace.awards}
-              onAddSupplier={handleAddSupplier}
-              onUpdateSupplier={handleUpdateSupplier}
-              onDeleteSupplier={handleDeleteSupplier}
-              userRole={workspace.settings.activeUserRole}
-              demoMode={demoMode}
-            />
-          )}
+            {activeSection === 'suppliers' && (
+              <SuppliersView
+                suppliers={workspace.suppliers}
+                quotations={workspace.quotations}
+                awards={workspace.awards}
+                onAddSupplier={handleAddSupplier}
+                onUpdateSupplier={handleUpdateSupplier}
+                onDeleteSupplier={handleDeleteSupplier}
+                userRole={workspace.settings.activeUserRole}
+                demoMode={demoMode}
+              />
+            )}
 
-          {activeSection === 'items' && (
-            <ItemsView
-              items={workspace.items}
-              suppliers={workspace.suppliers}
-              onCreateItem={handleCreateItem}
-              onUpdateItem={handleUpdateItem}
-              onDeleteItem={handleDeleteItem}
-              userRole={workspace.settings.activeUserRole}
-              demoMode={demoMode}
-            />
-          )}
+            {activeSection === 'items' && (
+              <ItemsView
+                items={workspace.items}
+                suppliers={workspace.suppliers}
+                onCreateItem={handleCreateItem}
+                onUpdateItem={handleUpdateItem}
+                onDeleteItem={handleDeleteItem}
+                userRole={workspace.settings.activeUserRole}
+                demoMode={demoMode}
+              />
+            )}
 
-          {activeSection === 'reports' && (
-            <ReportsView
-              awards={workspace.awards}
-              rfqs={workspace.rfqs}
-              auditLogs={workspace.auditLogs}
-              onOpenRfq={(rfqId) => handleOpenRfq(rfqId, 'approval')}
-              demoMode={demoMode}
-              demoSessionId={demoSessionId}
-              onApiJson={apiJson}
-              refreshKey={`${workspace.auditLogs.length}:${workspace.auditLogs[0]?.id || ''}`}
-            />
-          )}
+            {activeSection === 'reports' && (
+              <ReportsView
+                awards={workspace.awards}
+                rfqs={workspace.rfqs}
+                auditLogs={workspace.auditLogs}
+                onOpenRfq={(rfqId) => handleOpenRfq(rfqId, 'approval')}
+                demoMode={demoMode}
+                demoSessionId={demoSessionId}
+                onApiJson={apiJson}
+                refreshKey={`${workspace.auditLogs.length}:${workspace.auditLogs[0]?.id || ''}`}
+              />
+            )}
 
-          {!demoMode && activeSection === 'organization' && (
-            <OrganizationView
-              user={authState.user}
-              activeOrganization={authState.activeOrganization}
-              organizations={authState.organizations}
-              onApiJson={apiJson}
-              onRefreshAuthAndWorkspace={refreshAll}
-              usageSummary={usageSummary}
-              usageLoading={usageLoading}
-              usageError={usageError}
-              onRetryUsage={() => void fetchUsageSummary()}
-            />
-          )}
+            {!demoMode && activeSection === 'organization' && (
+              <OrganizationView
+                user={authState.user}
+                activeOrganization={authState.activeOrganization}
+                organizations={authState.organizations}
+                onApiJson={apiJson}
+                onRefreshAuthAndWorkspace={refreshAll}
+                usageSummary={usageSummary}
+                usageLoading={usageLoading}
+                usageError={usageError}
+                onRetryUsage={() => void fetchUsageSummary()}
+              />
+            )}
 
-          {activeSection === 'settings' && (
-            <SettingsView
-              settings={workspace.settings}
-              onSaveSettings={handleSaveSettings}
-              demoMode={demoMode}
-            />
-          )}
+            {activeSection === 'settings' && (
+              <SettingsView
+                settings={workspace.settings}
+                onSaveSettings={handleSaveSettings}
+                demoMode={demoMode}
+              />
+            )}
+          </Suspense>
           </ErrorBoundary>
         </div>
       </main>

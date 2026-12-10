@@ -135,7 +135,7 @@ export function computeSourceCounts(state: WorkspaceState): MigrationCounts {
 }
 
 async function detectCrossOrgConflicts(
-  tx: Parameters<Parameters<DrizzleDb['transaction']>[0]>[0],
+  _tx: Parameters<Parameters<DrizzleDb['transaction']>[0]>[0],
   targetOrgId: string,
   checks: Array<{
     entity: keyof MigrationCounts;

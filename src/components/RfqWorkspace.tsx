@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   ArrowLeft,
-  CheckCircle2,
   ClipboardCheck,
   Copy,
   FileSpreadsheet,
@@ -29,7 +28,6 @@ import {
   Supplier,
 } from '../types.ts';
 import { formatBytesDisplay, formatDateShort, formatMoney, formatUtcDateTime, rfqStatusLabel } from '../lib/format.ts';
-import { exportComparativeStatementExcel, exportComparativeStatementPdf } from '../lib/exporters.ts';
 import { isLineQuantitySufficient } from '../lib/awardValidation.ts';
 import { rankQuotations } from '../lib/ranking.ts';
 import { resolveQuotationDisplayStatus, type QuotationDisplayStatus } from '../lib/quotationStatus.ts';
@@ -263,6 +261,44 @@ export function RfqWorkspace({
     demoMode || ['owner', 'admin', 'buyer'].includes(settings.activeUserRole);
   const canDecidePending =
     demoMode || ['owner', 'admin', 'approver'].includes(settings.activeUserRole);
+
+  const [exportingKind, setExportingKind] = useState<'pdf' | 'excel' | null>(null);
+
+  const handleExportPdf = async () => {
+    if (exportingKind || quotes.length === 0) return;
+    try {
+      setExportingKind('pdf');
+      const { exportComparativeStatementPdf } = await import('../lib/exporters.ts');
+      exportComparativeStatementPdf({
+        rfq,
+        quotes,
+        suppliers,
+        settings,
+        basis,
+        award: activeAward || undefined,
+      });
+    } finally {
+      if (mountedRef.current) setExportingKind(null);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    if (exportingKind || quotes.length === 0) return;
+    try {
+      setExportingKind('excel');
+      const { exportComparativeStatementExcel } = await import('../lib/exporters.ts');
+      await exportComparativeStatementExcel({
+        rfq,
+        quotes,
+        suppliers,
+        settings,
+        auditLogs,
+        award: activeAward || undefined,
+      });
+    } finally {
+      if (mountedRef.current) setExportingKind(null);
+    }
+  };
 
   const getSupplierName = (id: string) =>
     suppliers.find((s) => s.id === id)?.name || 'Unknown Supplier';
@@ -680,34 +716,16 @@ export function RfqWorkspace({
             </button>
           )}
           <button
-            onClick={() => {
-              void exportComparativeStatementExcel({
-                rfq,
-                quotes,
-                suppliers,
-                settings,
-                auditLogs,
-                award: activeAward || undefined,
-              });
-            }}
-            disabled={quotes.length === 0}
+            onClick={() => void handleExportExcel()}
+            disabled={quotes.length === 0 || exportingKind !== null}
             className="px-3 py-2 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-40 whitespace-nowrap flex items-center gap-1.5"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-[#059669]" />
             <span>CS Excel</span>
           </button>
           <button
-            onClick={() =>
-              exportComparativeStatementPdf({
-                rfq,
-                quotes,
-                suppliers,
-                settings,
-                basis,
-                award: activeAward || undefined,
-              })
-            }
-            disabled={quotes.length === 0}
+            onClick={() => void handleExportPdf()}
+            disabled={quotes.length === 0 || exportingKind !== null}
             className="px-3 py-2 text-xs font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0A365C] disabled:opacity-40 whitespace-nowrap flex items-center gap-1.5"
           >
             <FileText className="w-3.5 h-3.5" />
@@ -1235,26 +1253,8 @@ export function RfqWorkspace({
             setShowRevisionForm(true);
             onChangeTab('approval');
           }}
-          onExportPdf={() =>
-            exportComparativeStatementPdf({
-              rfq,
-              quotes,
-              suppliers,
-              settings,
-              basis,
-              award: activeAward || undefined,
-            })
-          }
-          onExportExcel={() => {
-            void exportComparativeStatementExcel({
-              rfq,
-              quotes,
-              suppliers,
-              settings,
-              auditLogs,
-              award: activeAward || undefined,
-            });
-          }}
+          onExportPdf={() => void handleExportPdf()}
+          onExportExcel={() => void handleExportExcel()}
         />
       )}
 
@@ -1649,34 +1649,16 @@ export function RfqWorkspace({
             </p>
             <div className="space-y-2.5">
               <button
-                onClick={() =>
-                  exportComparativeStatementPdf({
-                    rfq,
-                    quotes,
-                    suppliers,
-                    settings,
-                    basis,
-                    award: activeAward || undefined,
-                  })
-                }
-                disabled={quotes.length === 0}
+                onClick={() => void handleExportPdf()}
+                disabled={quotes.length === 0 || exportingKind !== null}
                 className="w-full px-4 py-2.5 text-xs font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0A365C] disabled:opacity-40 flex items-center justify-center gap-2"
               >
                 <FileText className="w-4 h-4" />
                 <span>Download Landscape A4 CS PDF</span>
               </button>
               <button
-                onClick={() => {
-                  void exportComparativeStatementExcel({
-                    rfq,
-                    quotes,
-                    suppliers,
-                    settings,
-                    auditLogs,
-                    award: activeAward || undefined,
-                  });
-                }}
-                disabled={quotes.length === 0}
+                onClick={() => void handleExportExcel()}
+                disabled={quotes.length === 0 || exportingKind !== null}
                 className="w-full px-4 py-2.5 text-xs font-medium text-[#0F172A] bg-white border border-[#E2E8F0] rounded-lg hover:bg-[#F8FAFC] disabled:opacity-40 flex items-center justify-center gap-2"
               >
                 <FileSpreadsheet className="w-4 h-4 text-[#059669]" />

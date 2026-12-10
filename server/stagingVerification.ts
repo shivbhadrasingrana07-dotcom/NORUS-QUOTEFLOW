@@ -28,7 +28,6 @@ import {
   runGeminiQualityEvaluation,
 } from './geminiQualityEvaluator.ts';
 import {
-  inspectMigrationsStatus,
   loadMigrationFile,
   MIGRATION_MANIFEST,
   type MigrationPool,
@@ -61,7 +60,6 @@ import {
 import {
   describeRedactedSqlTarget,
   type DeploymentTargetEnv,
-  TargetSafetyError,
 } from './targetGuard.ts';
 
 export type VerificationCheckStatus = 'PASS' | 'FAIL' | 'BLOCKED' | 'NOT_RUN' | 'WARNING';

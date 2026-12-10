@@ -5,7 +5,6 @@ import writeXlsxFile from 'write-excel-file/node';
 import type {
   AuditLogEntry,
   AuditLogPageResponse,
-  AwardAllocation,
   AwardDecision,
   AuthUser,
   CatalogItem,
