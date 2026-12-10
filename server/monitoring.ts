@@ -84,7 +84,9 @@ export function logEvent(
     ...(sanitizeValue(fields) as Record<string, unknown>),
   };
 
-  if (process.env.NODE_ENV !== 'test') {
+  const isTestEnv = process.env.NODE_ENV === 'test';
+  const shouldEmitInTest = level !== 'info' && event !== 'http_request';
+  if (!isTestEnv || shouldEmitInTest) {
     const line = JSON.stringify(entry);
     if (level === 'error') console.error(line);
     else if (level === 'warn') console.warn(line);
