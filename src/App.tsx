@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { AuthView } from './components/AuthView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -847,7 +848,8 @@ export default function App() {
     : null;
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex">
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen bg-[#F8FAFC] flex">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:bg-[#0F4C81] focus:text-white focus:rounded-md"
@@ -1089,6 +1091,7 @@ export default function App() {
           onCreate={handleCreateRfq}
         />
       )}
-    </div>
+      </div>
+    </MotionConfig>
   );
 }

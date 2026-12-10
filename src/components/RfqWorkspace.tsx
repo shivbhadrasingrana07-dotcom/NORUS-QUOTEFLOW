@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -7,6 +8,7 @@ import {
   Copy,
   FileSpreadsheet,
   FileText,
+  Loader2,
   Mail,
   Pencil,
   ShieldCheck,
@@ -30,14 +32,24 @@ import { formatBytesDisplay, formatDateShort, formatMoney, formatUtcDateTime, rf
 import { exportComparativeStatementExcel, exportComparativeStatementPdf } from '../lib/exporters.ts';
 import { isLineQuantitySufficient } from '../lib/awardValidation.ts';
 import { rankQuotations } from '../lib/ranking.ts';
+import { resolveQuotationDisplayStatus, type QuotationDisplayStatus } from '../lib/quotationStatus.ts';
 import { ApiRequestError } from '../lib/apiError.ts';
 import { ExtractionReviewPane } from './ExtractionReviewPane.tsx';
 import { ComparisonMatrixPane } from './ComparisonMatrixPane.tsx';
 import { ConfirmModal } from './ConfirmModal.tsx';
+import { QuotationStatusBadge } from './QuotationStatusBadge.tsx';
 import { RfqEditModal, RfqEditPayload } from './RfqEditModal.tsx';
 import { computeUsageThresholds } from './UsageQuotaPanel.tsx';
 
 export type RfqTab = 'overview' | 'upload' | 'review' | 'compare' | 'approval';
+
+interface ActiveExtractionJob {
+  tempId: string;
+  supplierId: string;
+  documentName: string;
+  stage: Extract<'queued' | 'parsing' | 'extracting' | 'needs_review' | 'math_mismatch' | 'failed', QuotationDisplayStatus>;
+  mathErrorCount: number;
+}
 
 interface RfqWorkspaceProps {
   rfq: Rfq;
@@ -142,7 +154,23 @@ export function RfqWorkspace({
   const [dragOverFile, setDragOverFile] = useState(false);
   const [rawEmailText, setRawEmailText] = useState('');
   const [extracting, setExtracting] = useState(false);
+  const [activeExtraction, setActiveExtraction] = useState<ActiveExtractionJob | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const stageTimersRef = useRef<number[]>([]);
+  const mountedRef = useRef(true);
+
+  const clearStageTimers = () => {
+    stageTimersRef.current.forEach((id) => window.clearTimeout(id));
+    stageTimersRef.current = [];
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearStageTimers();
+    };
+  }, []);
 
   // Award draft state
   const [draftAward, setDraftAward] = useState<{
@@ -171,6 +199,8 @@ export function RfqWorkspace({
 
   // Reset per-RFQ transient state when switching RFQs
   useEffect(() => {
+    clearStageTimers();
+    setActiveExtraction(null);
     setDraftAward(null);
     setNonL1Justification('');
     setAcceptedAlternateLineIds([]);
@@ -274,6 +304,9 @@ export function RfqWorkspace({
 
   const handleFilePick = (file: File | null) => {
     setUploadError(null);
+    if (activeExtraction?.stage === 'failed') {
+      setActiveExtraction(null);
+    }
     if (!file) {
       setSelectedFile(null);
       return;
@@ -320,19 +353,80 @@ export function RfqWorkspace({
       return;
     }
 
+    clearStageTimers();
+    const tempId = `extract-${Date.now()}`;
+    const docLabel =
+      uploadMode === 'file' && selectedFile ? selectedFile.name : 'Email / WhatsApp Quote';
+
+    setExtracting(true);
+    setActiveExtraction({
+      tempId,
+      supplierId: uploadSupplierId,
+      documentName: docLabel,
+      stage: 'queued',
+      mathErrorCount: 0,
+    });
+
+    stageTimersRef.current.push(
+      window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        setActiveExtraction((cur) =>
+          cur && cur.tempId === tempId && cur.stage === 'queued'
+            ? { ...cur, stage: 'parsing' }
+            : cur
+        );
+      }, 180),
+      window.setTimeout(() => {
+        if (!mountedRef.current) return;
+        setActiveExtraction((cur) =>
+          cur && cur.tempId === tempId && (cur.stage === 'queued' || cur.stage === 'parsing')
+            ? { ...cur, stage: 'extracting' }
+            : cur
+        );
+      }, 620)
+    );
+
     try {
-      setExtracting(true);
       const created = await onExtractQuote({
         rfqId: rfq.id,
         supplierId: uploadSupplierId,
         file: uploadMode === 'file' ? selectedFile || undefined : undefined,
         rawEmailText: uploadMode === 'email' ? rawEmailText.trim() : undefined,
       });
+      clearStageTimers();
+
+      if (mountedRef.current) {
+        const createdMathErrs = created.lines.filter((l) => !l.mathValid).length;
+        setActiveExtraction((cur) =>
+          cur && cur.tempId === tempId
+            ? {
+                ...cur,
+                stage: createdMathErrs > 0 ? 'math_mismatch' : 'needs_review',
+                mathErrorCount: createdMathErrs,
+              }
+            : cur
+        );
+        await new Promise((r) => window.setTimeout(r, 240));
+      }
+
+      if (!mountedRef.current) return;
+      setActiveExtraction(null);
       setSelectedFile(null);
       setRawEmailText('');
       onSelectQuote(created.id);
       onChangeTab('review');
     } catch (err) {
+      clearStageTimers();
+      if (mountedRef.current) {
+        setActiveExtraction((cur) =>
+          cur && cur.tempId === tempId ? { ...cur, stage: 'failed' } : cur
+        );
+        const failResetTimer = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setActiveExtraction((cur) => (cur && cur.tempId === tempId ? null : cur));
+        }, 3500);
+        stageTimersRef.current.push(failResetTimer);
+      }
       if (
         err instanceof ApiRequestError &&
         (err.status === 429 ||
@@ -350,7 +444,9 @@ export function RfqWorkspace({
         setUploadError(err instanceof Error ? err.message : 'Extraction failed.');
       }
     } finally {
-      setExtracting(false);
+      if (mountedRef.current) {
+        setExtracting(false);
+      }
     }
   };
 
@@ -949,39 +1045,83 @@ export function RfqWorkspace({
                 activeSuppliers.length === 0 ||
                 (!demoMode && Boolean(usageThresholds?.anyExhausted))
               }
-              className="w-full py-2.5 text-sm font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0A365C] disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full py-2.5 text-sm font-medium text-white bg-[#0F4C81] rounded-lg hover:bg-[#0A365C] disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 transition-colors"
             >
-              {extractionBlockedByUnverifiedEmail
-                ? 'Verify Email Required for Extraction'
-                : !demoMode && usageThresholds?.anyExhausted
-                ? 'Quota Limit Reached'
-                : extracting
-                ? 'Extracting & Normalizing...'
-                : 'Extract & Normalize Quotation'}
+              {extracting && (
+                <Loader2 className="w-4 h-4 motion-safe:animate-spin shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {extractionBlockedByUnverifiedEmail
+                  ? 'Verify Email Required for Extraction'
+                  : !demoMode && usageThresholds?.anyExhausted
+                  ? 'Quota Limit Reached'
+                  : extracting
+                  ? 'Extracting & Normalizing...'
+                  : 'Extract & Normalize Quotation'}
+              </span>
             </button>
           </form>
 
           {/* Uploaded Quotations Queue */}
           <div className="lg:col-span-7 bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between">
+            <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between gap-2">
               <h2 className="font-display text-sm font-semibold text-[#0F172A]">
                 Received Quotations ({quotes.length})
               </h2>
-              <span className="text-xs text-[#475569]">Deterministic math + source trace active</span>
+              {activeExtraction ? (
+                <QuotationStatusBadge
+                  status={activeExtraction.stage}
+                  mathErrorCount={activeExtraction.mathErrorCount}
+                  size="sm"
+                  liveRegion
+                />
+              ) : (
+                <span className="text-xs text-[#475569]">Deterministic math + source trace active</span>
+              )}
             </div>
 
-            {quotes.length === 0 ? (
+            {quotes.length === 0 && !activeExtraction ? (
               <div className="p-8 text-center text-sm text-[#475569]">
                 No quotations uploaded for this RFQ yet.
               </div>
             ) : (
               <div className="divide-y divide-[#E2E8F0]">
+                <AnimatePresence initial={false}>
+                  {activeExtraction && (
+                    <motion.div
+                      key={activeExtraction.tempId}
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#F8FAFC]/80"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[#0F172A]">
+                          {getSupplierName(activeExtraction.supplierId)}
+                        </div>
+                        <div className="text-xs text-[#475569] font-mono truncate mt-0.5">
+                          {activeExtraction.documentName} · Pending normalization
+                        </div>
+                        <div className="text-xs mt-1 flex flex-wrap items-center gap-x-2">
+                          <span className="text-[#475569]">Validating document &amp; line items</span>
+                          <span aria-hidden="true">·</span>
+                          <QuotationStatusBadge
+                            status={activeExtraction.stage}
+                            mathErrorCount={activeExtraction.mathErrorCount}
+                          />
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
                 {quotes.map((q) => {
                   const mathErrs = q.lines.filter((l) => !l.mathValid).length;
                   return (
                     <div
                       key={q.id}
-                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F8FAFC]"
+                      className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F8FAFC] transition-colors"
                     >
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-[#0F172A]">
@@ -997,15 +1137,14 @@ export function RfqWorkspace({
                           <span aria-hidden="true">·</span>
                           <span>{Math.round(q.completenessRatio * 100)}% lines</span>
                           <span aria-hidden="true">·</span>
-                          {q.isVerified ? (
-                            <span className="text-[#059669] font-medium">Verified</span>
-                          ) : mathErrs > 0 ? (
-                            <span className="text-[#DC2626] font-semibold">
-                              {mathErrs} Math Mismatch
-                            </span>
-                          ) : (
-                            <span className="text-[#D97706] font-medium">Needs Review</span>
-                          )}
+                          <QuotationStatusBadge
+                            status={resolveQuotationDisplayStatus({
+                              parseStatus: q.parseStatus,
+                              isVerified: q.isVerified,
+                              mathErrorCount: mathErrs,
+                            })}
+                            mathErrorCount={mathErrs}
+                          />
                           {editLockedQuoteIds.has(q.id) && (
                             <>
                               <span aria-hidden="true">·</span>

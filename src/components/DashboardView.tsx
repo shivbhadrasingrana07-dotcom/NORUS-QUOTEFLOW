@@ -11,6 +11,8 @@ import {
 import { AwardDecision, OrganizationUsageSummary, Quotation, Rfq, Supplier } from '../types.ts';
 import { formatBytesDisplay, formatDateShort, formatMoney, formatUtcDateTime, rfqStatusLabel } from '../lib/format.ts';
 import { computeEvaluatedSavings, rankQuotations } from '../lib/ranking.ts';
+import { resolveQuotationDisplayStatus } from '../lib/quotationStatus.ts';
+import { QuotationStatusIcon } from './QuotationStatusBadge.tsx';
 import { computeUsageThresholds } from './UsageQuotaPanel.tsx';
 
 interface DashboardViewProps {
@@ -268,11 +270,14 @@ export function DashboardView({
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-sm font-medium text-[#0F172A]">
-                      {mathErrors > 0 ? (
-                        <AlertTriangle className="w-4 h-4 text-[#DC2626] shrink-0" />
-                      ) : (
-                        <Clock className="w-4 h-4 text-[#D97706] shrink-0" />
-                      )}
+                      <QuotationStatusIcon
+                        status={resolveQuotationDisplayStatus({
+                          parseStatus: quote.parseStatus,
+                          isVerified: quote.isVerified,
+                          mathErrorCount: mathErrors,
+                        })}
+                        className="w-4 h-4"
+                      />
                       <span className="truncate">
                         {getSupplierName(quote.supplierId)} — {quote.documentName}
                       </span>

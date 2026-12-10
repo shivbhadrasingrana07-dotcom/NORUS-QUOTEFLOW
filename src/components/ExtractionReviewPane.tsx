@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
+  Loader2,
   Mail,
   ShieldAlert,
   ZoomIn,
@@ -19,6 +20,8 @@ import {
   getQuantityTolerance,
   isLineQuantitySufficient,
 } from '../lib/ranking.ts';
+import { resolveQuotationDisplayStatus } from '../lib/quotationStatus.ts';
+import { QuotationStatusBadge, QuotationStatusIcon } from './QuotationStatusBadge.tsx';
 
 interface ExtractionReviewPaneProps {
   rfq: Rfq;
@@ -436,27 +439,48 @@ export function ExtractionReviewPane({
                     : 'bg-[#F8FAFC] text-[#0F172A] border-[#E2E8F0] hover:bg-slate-100'
                 }`}
               >
-                {q.isVerified ? (
-                  <CheckCircle2 className={`w-3.5 h-3.5 ${active ? 'text-emerald-200' : 'text-[#059669]'}`} />
-                ) : hasErr ? (
-                  <AlertTriangle className={`w-3.5 h-3.5 ${active ? 'text-red-200' : 'text-[#DC2626]'}`} />
-                ) : (
-                  <FileText className="w-3.5 h-3.5 opacity-70" />
-                )}
+                <QuotationStatusIcon
+                  status={resolveQuotationDisplayStatus({
+                    parseStatus: q.parseStatus,
+                    isVerified: q.isVerified,
+                    mathErrorCount: hasErr ? 1 : 0,
+                    verifying: savingId === 'verify' && q.id === activeQuote.id,
+                  })}
+                  toneClassName={
+                    active
+                      ? q.isVerified
+                        ? 'text-emerald-200'
+                        : hasErr
+                        ? 'text-red-200'
+                        : 'text-white/85'
+                      : undefined
+                  }
+                />
                 <span>{sup?.name.split(' ').slice(0, 2).join(' ') || 'Supplier'}</span>
               </button>
             );
           })}
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
           <div className="text-xs text-[#475569] font-mono tabular-nums">
             Landed: <span className="font-semibold text-[#0F172A]">{formatMoney(activeQuote.totalLandedCost, rfq.currency)}</span>
           </div>
+          <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+          <QuotationStatusBadge
+            status={resolveQuotationDisplayStatus({
+              parseStatus: activeQuote.parseStatus,
+              isVerified: activeQuote.isVerified,
+              mathErrorCount: unresolvedMathCount,
+              verifying: savingId === 'verify',
+            })}
+            mathErrorCount={unresolvedMathCount}
+            liveRegion
+          />
           {activeQuote.isVerified ? (
             <button
               onClick={onGoToCompare}
-              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#059669] rounded-md hover:bg-emerald-700 whitespace-nowrap flex items-center gap-1.5"
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#059669] rounded-md hover:bg-emerald-700 whitespace-nowrap flex items-center gap-1.5 transition-colors"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Verified — Open Matrix</span>
@@ -465,7 +489,7 @@ export function ExtractionReviewPane({
             <button
               onClick={handleVerify}
               disabled={savingId === 'verify' || unresolvedMathCount > 0 || isQuoteLocked}
-              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F4C81] rounded-md hover:bg-[#0A365C] disabled:opacity-50 whitespace-nowrap flex items-center gap-1.5"
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-[#0F4C81] rounded-md hover:bg-[#0A365C] disabled:opacity-50 whitespace-nowrap flex items-center gap-1.5 transition-colors"
               title={
                 isQuoteLocked
                   ? 'Withdraw pending award or use an unlocked quote before re-verifying'
@@ -474,7 +498,11 @@ export function ExtractionReviewPane({
                   : 'Confirm extracted figures and mark verified'
               }
             >
-              <Check className="w-3.5 h-3.5" />
+              {savingId === 'verify' ? (
+                <Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" aria-hidden="true" />
+              ) : (
+                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
               <span>{savingId === 'verify' ? 'Verifying...' : 'Mark Quote Verified'}</span>
             </button>
           )}

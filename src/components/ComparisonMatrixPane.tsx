@@ -19,6 +19,8 @@ import {
 import { formatMoney, formatPct } from '../lib/format.ts';
 import { isExceedingL1Total, isLineQuantitySufficient, sumExactQuantities } from '../lib/awardValidation.ts';
 import { rankQuotations } from '../lib/ranking.ts';
+import { resolveQuotationDisplayStatus } from '../lib/quotationStatus.ts';
+import { QuotationStatusBadge } from './QuotationStatusBadge.tsx';
 
 interface ComparisonMatrixPaneProps {
   rfq: Rfq;
@@ -491,15 +493,14 @@ export function ComparisonMatrixPane({
                             : `${Math.round(q.completenessRatio * 100)}% BOM coverage`}
                         </div>
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {q.isVerified ? (
-                            <span className="text-[#059669] font-medium flex items-center gap-1">
-                              <CheckCircle2 className="w-3 h-3" /> Verified
-                            </span>
-                          ) : (
-                            <span className="text-[#D97706] font-medium flex items-center gap-1">
-                              <AlertTriangle className="w-3 h-3" /> Needs Review
-                            </span>
-                          )}
+                          <QuotationStatusBadge
+                            status={resolveQuotationDisplayStatus({
+                              parseStatus: q.parseStatus,
+                              isVerified: q.isVerified,
+                              mathErrorCount: 0,
+                            })}
+                            size="sm"
+                          />
                           {mathErrCount > 0 && (
                             <span className="text-[#DC2626] font-semibold">
                               · {mathErrCount} Math Mismatch
